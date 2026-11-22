@@ -21,7 +21,7 @@ description: 打包和部署 danke-web、danke-admin、danke-core 到生产服�
 - **Web 门户（生产）**：`https://danke.guaguayun.top`（目录 `/var/www/danke-web/out`）
 - **Web 门户（测试服）**：`https://testdanke.guaguayun.top`（目录 `/var/www/danke-web-test/out`，Nginx 追加 `X-Robots-Tag: noindex, nofollow`）
 - **Admin 看板**：`https://admin.guaguayun.top`（目录 `/var/www/danke-admin/out`）
-- **Core 中枢**：`https://core.guaguayun.top`（目录 `/var/www/danke-core/dist`，PM2 `danke-core`，端口 3003）
+- **Core 中枢**：`https://api.guaguayun.top`（目录 `/var/www/danke-core/dist`，PM2 `danke-core`，端口 3003）
 
 ---
 
