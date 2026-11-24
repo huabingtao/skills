@@ -11,7 +11,7 @@ import yaml
 import markdown
 from bs4 import BeautifulSoup
 
-from .utils import scan_assets, ensure_placeholder_exists, load_image_mapping
+from .utils import scan_assets, ensure_placeholder_exists, load_image_mapping, load_danke_manifest
 from .highlight import load_highlight_rules, apply_highlight_rules
 from .table_units import normalize_diamond_table_units
 from .short_mapping import load_short_mapping
@@ -259,144 +259,122 @@ def preprocess_markdown(md_content, project_config=None, enable_highlight=None):
 
 class ImageResolver:
     """
-    Resolves img://, mapped, relative, and fallback image references.
+    Resolves img://, short/full mapped, danke-assets manifest, and relative image references.
     """
 
     def __init__(self, project_config, input_dir=None, output_dir=None, verbose=False):
         self.project_config = project_config or {}
         if input_dir:
-            if os.path.isfile(input_dir):
-                self.input_dir = os.path.dirname(os.path.abspath(input_dir))
-            else:
-                self.input_dir = os.path.abspath(input_dir)
+            self.input_dir = os.path.dirname(os.path.abspath(input_dir)) if os.path.isfile(input_dir) else os.path.abspath(input_dir)
         else:
             self.input_dir = None
 
         if output_dir:
-            if os.path.isfile(output_dir):
-                self.output_dir = os.path.dirname(os.path.abspath(output_dir))
-            else:
-                self.output_dir = os.path.abspath(output_dir)
+            self.output_dir = os.path.dirname(os.path.abspath(output_dir)) if os.path.isfile(output_dir) else os.path.abspath(output_dir)
         else:
             self.output_dir = None
 
         self.verbose = verbose
-        self.assets_dir = self.project_config.get("assets_dir")
-        self.image_mapping_path = self.project_config.get("image_mapping_path")
-        self.placeholder_dir = self.project_config.get("placeholder_dir") or (
-            self.assets_dir and os.path.join(self.assets_dir, "img")
-        )
+        self.resolved_count = 0
+        self.unresolved_images = []
 
-        if self.placeholder_dir:
+        self.assets_dir = self.project_config.get("assets_dir")
+        if self.assets_dir and not os.path.isdir(self.assets_dir):
+            fallback_assets = self._find_danke_assets_public()
+            if fallback_assets:
+                self.assets_dir = fallback_assets
+
+        self.image_mapping_path = self.project_config.get("image_mapping_path")
+        self.placeholder_dir = self.project_config.get("placeholder_dir")
+
+        # Only materialize a fallback placeholder if caller explicitly provided a writable placeholder_dir
+        # and no placeholder.png exists in danke-assets/public/game-assets/ui-common.
+        if self.placeholder_dir and not self.check_file_exists("game-assets/ui-common/placeholder.png"):
             ensure_placeholder_exists(self.placeholder_dir)
 
         self.assets_cache = scan_assets(self.assets_dir) if self.assets_dir else {}
         if self.input_dir:
-            input_cache = scan_assets(self.input_dir)
-            for k, v in input_cache.items():
-                if k not in self.assets_cache:
-                    self.assets_cache[k] = v
+            for k, v in scan_assets(self.input_dir).items():
+                self.assets_cache.setdefault(k, v)
 
         self.image_mapping = load_image_mapping(self.image_mapping_path) if self.image_mapping_path else {}
         local_path = self.project_config.get("local_image_mapping_path") or self.image_mapping_path
         self.local_image_mapping = load_image_mapping(local_path) if local_path else self.image_mapping
-        self.local_names = {}
-        self.names_by_local_path = {}
-        for name, asset in self.local_image_mapping.items():
-            self.local_names.setdefault(name.strip(), name)
-            self.names_by_local_path.setdefault(asset, []).append(name)
+        self.local_names = {name.strip(): name for name in self.local_image_mapping}
+
         short_path = self.project_config.get("short_image_mapping_path")
-        self.short_image_mapping = load_short_mapping(
-            short_path, self.local_image_mapping,
-            os.path.dirname(os.path.abspath(self.assets_dir)) if self.assets_dir else os.path.dirname(local_path)
-        ) if short_path and local_path else {}
+        if self.assets_dir and (
+            os.path.isdir(os.path.join(self.assets_dir, "game-assets"))
+            or os.path.isfile(os.path.join(self.assets_dir, "manifest.json"))
+        ):
+            short_root = self.assets_dir
+        elif self.assets_dir:
+            short_root = os.path.dirname(os.path.abspath(self.assets_dir))
+        else:
+            short_root = os.path.dirname(os.path.abspath(local_path)) if local_path else ""
+        self.short_image_mapping = (
+            load_short_mapping(short_path, self.local_image_mapping, short_root)
+            if short_path and local_path and short_root
+            else {}
+        )
 
+        manifest_path = self.project_config.get("manifest_path") or (
+            self.assets_dir and os.path.join(self.assets_dir, "manifest.json")
+        )
+        self.manifest_lookup = load_danke_manifest(manifest_path) if manifest_path else {}
 
-    def check_file_exists(self, path):
-        if not path:
-            return False
-        if os.path.isabs(path) and os.path.exists(path):
-            return True
-        if self.assets_dir and os.path.exists(os.path.join(self.assets_dir, "..", path)):
-            return True
-        if self.input_dir and os.path.exists(os.path.join(self.input_dir, path)):
-            return True
-        return False
+    @staticmethod
+    def _find_danke_assets_public():
+        env_dir = os.environ.get("DANKE_ASSETS_PUBLIC_DIR")
+        if env_dir and os.path.isdir(env_dir):
+            return os.path.abspath(env_dir)
+        cur = os.path.abspath(os.path.dirname(__file__))
+        for _ in range(8):
+            cand = os.path.join(cur, "project", "danke", "danke-assets", "public")
+            if os.path.isdir(cand):
+                return cand
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                break
+            cur = parent
+        return None
 
     def get_abs_path(self, path):
         if not path:
             return ""
         if os.path.isabs(path) and os.path.exists(path):
             return os.path.abspath(path)
+        candidates = []
         if self.assets_dir:
-            cand = os.path.abspath(os.path.join(self.assets_dir, "..", path))
-            if os.path.exists(cand):
-                return cand
+            candidates.append(os.path.join(self.assets_dir, path))
+            candidates.append(os.path.join(self.assets_dir, "..", path))
         if self.input_dir:
-            cand = os.path.abspath(os.path.join(self.input_dir, path))
-            if os.path.exists(cand):
-                return cand
-    def relative_to_project(self, path):
+            candidates.append(os.path.join(self.input_dir, path))
+        for cand in candidates:
+            abs_cand = os.path.abspath(cand)
+            if os.path.exists(abs_cand):
+                return abs_cand
+        return ""
+
+    def check_file_exists(self, path):
+        return bool(self.get_abs_path(path))
+
+    def to_relative_path(self, path):
         if not path:
             return path
-        
-        abs_path = None
-        if os.path.isabs(path) and os.path.exists(path):
-            abs_path = path
-        elif self.assets_dir:
-            cand = os.path.abspath(os.path.join(self.assets_dir, "..", path))
-            if os.path.exists(cand):
-                abs_path = cand
-        if not abs_path and self.input_dir:
-            cand = os.path.abspath(os.path.join(self.input_dir, path))
-            if os.path.exists(cand):
-                abs_path = cand
-        
-        if not abs_path:
-            abs_path = os.path.abspath(path)
-
+        abs_path = self.get_abs_path(path) or os.path.abspath(path)
         base_dir = self.output_dir or self.input_dir
         if base_dir and os.path.exists(abs_path):
             try:
-                rel = os.path.relpath(abs_path, os.path.abspath(base_dir)).replace('\\', '/')
-                return rel
+                return os.path.relpath(abs_path, os.path.abspath(base_dir)).replace('\\', '/')
             except ValueError:
                 pass
-
-        project_root = os.path.dirname(self.assets_dir) if self.assets_dir else ""
-        if not project_root:
-            return abs_path
-        try:
-            rel = os.path.relpath(abs_path, project_root).replace('\\', '/')
-            return rel
-        except ValueError:
-            return abs_path
-
-    def get_absolute_path(self, path):
-        if not path:
-            return None
-        if os.path.isabs(path) and os.path.exists(path):
-            return path
         if self.assets_dir:
-            cand = os.path.abspath(os.path.join(self.assets_dir, "..", path))
-            if os.path.exists(cand):
-                return cand
-        if self.input_dir:
-            cand = os.path.abspath(os.path.join(self.input_dir, path))
-            if os.path.exists(cand):
-                return cand
-        return None
-
-    def relative_to_input_or_project(self, path):
-        abs_p = self.get_abs_path(path)
-        base_dir = self.output_dir or self.input_dir
-        if base_dir and abs_p and os.path.isabs(abs_p) and os.path.exists(abs_p):
             try:
-                rel = os.path.relpath(abs_p, base_dir).replace('\\', '/')
-                return rel
+                return os.path.relpath(abs_path, os.path.abspath(self.assets_dir)).replace('\\', '/')
             except ValueError:
                 pass
-        return self.relative_to_project(path)
+        return abs_path
 
     def normalize_cover_src(self, src):
         return src.replace('img://', '').replace('[占位图:', '').replace('[占位图', '').replace(']', '').strip().lstrip(':').strip()
@@ -415,59 +393,56 @@ class ImageResolver:
         base_name = os.path.basename(src_clean)
         key_name = os.path.splitext(base_name)[0]
 
-        mapped_path = self.image_mapping.get(src_clean) or self.image_mapping.get(base_name) or self.image_mapping.get(key_name)
-        file_path = None
+        # 1. Exact lookup in image_mapping.json (with whitespace-normalized fallback)
+        mapped_path = (
+            self.image_mapping.get(src_clean)
+            or self.image_mapping.get(base_name)
+            or self.image_mapping.get(key_name)
+        )
+        if not mapped_path:
+            normalized_key = self.local_names.get(src_clean.strip())
+            if normalized_key:
+                mapped_path = self.local_image_mapping.get(normalized_key)
+
         if mapped_path:
-            # COS / HTTP URL：直接返回，跳过本地文件解析
             if mapped_path.startswith(('http://', 'https://')):
+                self.resolved_count += 1
                 return mapped_path
             if self.check_file_exists(mapped_path):
-                return self.relative_to_input_or_project(mapped_path)
+                self.resolved_count += 1
+                return self.to_relative_path(mapped_path)
 
-        # Missing COS aliases and legacy trailing spaces must use a known exact
-        # asset identity before falling back to filename/substring matching.
-        local_name = self.local_names.get(src_clean.strip())
-        if local_name:
-            local_asset = self.local_image_mapping[local_name]
-            for alias in [local_name] + self.names_by_local_path[local_asset]:
-                candidate = self.image_mapping.get(alias)
-                if candidate and candidate.startswith(('http://', 'https://')):
-                    return candidate
-                if candidate and self.check_file_exists(candidate):
-                    return self.relative_to_input_or_project(candidate)
-            if self.check_file_exists(local_asset):
-                return self.relative_to_input_or_project(local_asset)
+        # 2. Direct SSOT lookup in danke-assets/public/manifest.json (name_cn / exact aliases)
+        manifest_path = (
+            self.manifest_lookup.get(src_clean)
+            or self.manifest_lookup.get(key_name)
+            or self.manifest_lookup.get(key_name.lower())
+        )
+        if manifest_path and self.check_file_exists(manifest_path):
+            self.resolved_count += 1
+            return self.to_relative_path(manifest_path)
 
+        # 3. Direct relative/absolute file on disk (e.g. ./dist/cover.png)
         if self.check_file_exists(src_clean):
-            return self.relative_to_input_or_project(src_clean)
+            self.resolved_count += 1
+            return self.to_relative_path(src_clean)
 
+        # 4. Exact filename match in assets_cache (with numeric prefix strip, no substring guessing)
         fallback_match = self.assets_cache.get(key_name.lower()) or self.assets_cache.get(base_name.lower())
         if not fallback_match:
-            # Try prefix-stripped variants as a fallback
-            def strip_prefix(s):
-                parts = s.split('-', 1)
-                if len(parts) >= 2 and parts[0].isdigit():
-                    return parts[1]
-                return s
-            stripped_key = strip_prefix(key_name)
-            stripped_base = strip_prefix(base_name)
-            fallback_match = self.assets_cache.get(stripped_key.lower()) or self.assets_cache.get(stripped_base.lower())
-
-        if not fallback_match and key_name and len(key_name) >= 3:
-            # Fuzzy match: try substring search in assets_cache keys (require length >= 3 to avoid random emoji matching)
-            target_key = key_name.lower()
-            for k, val in self.assets_cache.items():
-                if len(k) >= 3 and (target_key in k or k in target_key):
-                    fallback_match = val
-                    break
+            parts = key_name.split('-', 1)
+            if len(parts) >= 2 and parts[0].isdigit():
+                fallback_match = self.assets_cache.get(parts[1].lower())
 
         if fallback_match:
+            self.resolved_count += 1
             if self.verbose:
-                print("ℹ Auto-resolved missing image '" + str(src) + "' via folder scanning to: " + str(fallback_match))
-            return self.relative_to_input_or_project(fallback_match)
+                print("ℹ Auto-resolved image '" + str(src) + "' via asset index: " + str(fallback_match))
+            return self.to_relative_path(fallback_match)
 
+        self.unresolved_images.append(src)
         if self.verbose:
-            print("⚠ Warning: Image '" + str(src) + "' not found on disk or mapping. Leaving it blank.")
+            print("⚠ Warning: Image '" + str(src) + "' not found in danke-assets or mapping. Leaving it blank.")
         return ""
 
     def resolve_metadata_cover(self, metadata):
@@ -855,35 +830,6 @@ def _wrap_prefix_to_colon(soup, target, prepend_nbsp=False):
     return True
 
 
-def apply_list_nowrap(soup):
-    for li in soup.find_all('li'):
-        text = li.get_text().strip()
-        if text and text[0].isdigit() and ('：' in text or ': ' in text):
-            if any(img.get('alt') in ('红星', '黄星') for img in li.find_all('img')) or '星' in text:
-                existing_style = li.get('style', '').strip()
-                nowrap_rule = "white-space: nowrap !important;"
-                li['style'] = (existing_style + (" " if existing_style.endswith(';') else "; ") + nowrap_rule) if existing_style else nowrap_rule
-                continue
-
-        target = li.find('p') or li
-        if _move_colon_into_strong(soup, target):
-            continue
-        _wrap_prefix_to_colon(soup, target)
-
-
-def apply_table_nowrap(soup):
-    for td in soup.find_all('td'):
-        if 'white-space: nowrap' in td.get('style', ''):
-            continue
-        text = td.get_text()
-        colon_match = re.search(r'[:：]', text)
-        if not colon_match or colon_match.start() > 40:
-            continue
-        if _move_colon_into_strong(soup, td):
-            continue
-        _wrap_prefix_to_colon(soup, td, prepend_nbsp=True)
-
-
 def translate_params_to_pandoc(params_str):
     params = parse_image_params(params_str)
     img_type = params.get('type')
@@ -929,12 +875,6 @@ def translate_params_to_pandoc(params_str):
     if height_val:
         out_parts.append(f'height={height_val}')
     return ' '.join(out_parts)
-
-
-def wrap_wechat_html(final_html, project_config):
-    font_family = project_config.get("container_font", "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif")
-    container_style = "font-family: " + str(font_family) + "; padding: 15px; max-width: 100%; box-sizing: border-box; font-size: 16px; color: #333; line-height: 1.8; word-wrap: break-word; text-align: justify;"
-    return '<meta name="referrer" content="no-referrer">\n<div style="' + container_style + '">\n' + final_html + '\n</div>'
 
 
 def build_recommendations_section(soup, project_config, input_dir, metadata):
@@ -1236,7 +1176,7 @@ def convert_to_wechat_html(md_content, project_config, input_dir=None, output_di
     md_content, metadata = extract_frontmatter(md_content)
 
     # Check if article-top banner is missing in strategy/activity articles
-    has_article_top_asset = "article-top" in resolver.image_mapping or resolver.check_file_exists("assets/img/article-top.jpg")
+    has_article_top_asset = "article-top" in resolver.image_mapping or resolver.check_file_exists("game-assets/ui-common/article-top.png")
     banner_disabled = metadata.get("banner") is False or metadata.get("no_banner") is True
     if has_article_top_asset and not banner_disabled:
         if "article-top" not in md_content and "{type=banner}" not in md_content:
@@ -1386,6 +1326,12 @@ def convert_to_wechat_html(md_content, project_config, input_dir=None, output_di
     font_family = project_config.get("container_font", "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif")
     container_style = "font-family: " + str(font_family) + "; padding: 15px; max-width: 100%; box-sizing: border-box; font-size: 16px; color: #333; line-height: 1.8; word-wrap: break-word; text-align: justify;"
     wrapped_html = '<meta name="referrer" content="no-referrer">\n<div style="' + container_style + '">\n' + final_html + '\n</div>'
+
+    if resolver.unresolved_images:
+        unique_missing = list(dict.fromkeys(resolver.unresolved_images))
+        print(f"⚠ [图片核验] 已解析 {resolver.resolved_count} 张图片，以下 {len(unique_missing)} 处图片未找到: {', '.join(unique_missing)}")
+    elif resolver.resolved_count > 0:
+        print(f"✔ [图片核验] 全部 {resolver.resolved_count} 张图片已通过 danke-assets/本地路径解析成功")
 
     return wrapped_html, metadata
 

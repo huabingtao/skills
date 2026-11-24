@@ -215,17 +215,12 @@ def process_content_images(client, html_content, base_dir, cache, cache_file):
                         base_dir,
                         os.path.abspath(os.path.join(base_dir, '..')),
                     ]
-                    for s_dir in [
-                        Path(__file__).resolve().parents[2],
-                        Path(__file__).resolve().parents[1].parent,
-                        Path.home() / ".agents" / "skills",
-                        Path.home() / ".gemini" / "config" / "skills",
-                        Path.cwd() / "skills",
-                        Path.cwd() / ".agents" / "skills",
-                    ]:
-                        danke_assets = s_dir / "danke-strategy-skill" / "packs" / "danke" / "assets"
-                        if danke_assets.is_dir():
-                            search_roots.append(str(danke_assets))
+                    for anchor in [Path(__file__).resolve(), Path.cwd()]:
+                        for parent in [anchor, *anchor.parents]:
+                            cand_assets = parent / "project" / "danke" / "danke-assets" / "public"
+                            if cand_assets.is_dir():
+                                search_roots.append(str(cand_assets))
+                                break
                     for s_root in search_roots:
                         if not os.path.isdir(s_root):
                             continue

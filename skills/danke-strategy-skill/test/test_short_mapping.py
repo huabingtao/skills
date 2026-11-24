@@ -49,24 +49,23 @@ class ShortMappingTests(unittest.TestCase):
             self.assertEqual(resolver.resolve_image_src('img://' + short), resolver.resolve_image_src('img://' + full))
         self.assertEqual(resolver.resolve_image_src('img://S级杰出宝箱'), resolver.resolve_image_src('img://S自选箱'))
 
-    def test_cos_and_missing_cos_name_local_fallback(self):
-        self.write('cos.json', {self.first: 'https://cdn.example.test/first.png'})
-        resolver = ImageResolver(dict(self.config, image_mapping_path=str(self.pack / 'cos.json')))
-        self.assertEqual(resolver.resolve_image_src('img://S自选箱'), 'https://cdn.example.test/first.png')
-        self.assertEqual(resolver.resolve_image_src('img://神器核心自选'), resolver.resolve_image_src('img://' + self.second))
-        self.assertTrue(resolver.resolve_image_src('img://神器核心自选').endswith(self.second + '.png'))
-
-    def test_pack_loader_wires_same_short_table_in_cos_mode(self):
-        self.write('cos.json', {self.first: 'https://cdn.example.test/first.png'})
-        self.write('project.json', {
-            'image_mapping': 'image_mapping.json', 'image_mapping_cos': 'cos.json',
-            'image_mapping_short': 'image_mapping_short.json', 'cos_mode': True,
-            'assets_dir': 'assets',
+    def test_danke_assets_manifest_direct_resolution(self):
+        new_png = self.pack / 'game-assets' / 'items' / 'chests' / 's-grade.png'
+        new_png.parent.mkdir(parents=True, exist_ok=True)
+        new_png.write_bytes(base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf3sAAAAASUVORK5CYII='))
+        manifest_path = self.pack / 'manifest.json'
+        self.write('manifest.json', {
+            'assets': {
+                'items/chests/new-item': {
+                    'name_cn': '新版本道具',
+                    'png': '/game-assets/items/chests/s-grade.png',
+                    'aliases': ['新道具别名']
+                }
+            }
         })
-        config = load_project_config(str(self.pack))
-        self.assertEqual(config['image_mapping_path'], str(self.pack / 'cos.json'))
-        self.assertEqual(config['local_image_mapping_path'], str(self.pack / 'image_mapping.json'))
-        self.assertEqual(ImageResolver(config).resolve_image_src('img://S自选箱'), 'https://cdn.example.test/first.png')
+        resolver = ImageResolver(dict(self.config, assets_dir=str(self.pack), manifest_path=str(manifest_path)))
+        self.assertTrue(resolver.resolve_image_src('img://新版本道具').endswith('s-grade.png'))
+        self.assertTrue(resolver.resolve_image_src('img://新道具别名').endswith('s-grade.png'))
 
     def test_short_and_old_macros_compile_together_without_changing_prose(self):
         md = f'兑换 S 级杰出装备自选宝箱{{{{S自选箱}}}}，再看神器核心自选{{{{{self.second}}}}}。'
@@ -118,11 +117,12 @@ class ActualPackShortMappingTests(unittest.TestCase):
     def setUpClass(cls):
         cls.pack = ROOT / 'packs/danke'
         cls.config = load_project_config(str(cls.pack))
+        cls.assets_root = Path(cls.config['assets_dir'])
         cls.local = json.loads((cls.pack / 'image_mapping.json').read_text())
         cls.shorts = read_short_mapping(cls.pack / 'image_mapping_short.json')
 
     def test_every_available_asset_has_one_short_and_no_missing_target(self):
-        report = inspect_short_mapping(self.shorts, self.local, self.pack, require_coverage=True)
+        report = inspect_short_mapping(self.shorts, self.local, self.assets_root, require_coverage=True)
         self.assertEqual(report['errors'], [])
         self.assertEqual(report['short_count'], report['available_asset_count'])
         for short, full in {
@@ -132,37 +132,35 @@ class ActualPackShortMappingTests(unittest.TestCase):
             '平衡车碎片': '电动平衡车碎片',
         }.items():
             self.assertEqual(self.shorts[short], full)
-        self.assertNotEqual(self.local[self.shorts['传奇载具碎片']], self.local[self.shorts['战马碎片']])
+        self.assertEqual(self.local[self.shorts['传奇载具碎片']], 'game-assets/items/shards/legend-vehicle-shard.png')
 
-    def test_all_old_names_keep_original_resolution_in_local_and_cos_modes(self):
-        for path in ['image_mapping.json', 'image_mapping_cos.json']:
-            config = dict(self.config, image_mapping_path=str(self.pack / path))
-            baseline = dict(config)
-            baseline.pop('short_image_mapping_path')
-            old = ImageResolver(baseline)
-            new = ImageResolver(config)
-            for full in self.local:
-                with self.subTest(mode=path, full=full):
-                    self.assertEqual(new.resolve_image_src('img://' + full), old.resolve_image_src('img://' + full))
+    def test_all_old_names_keep_original_resolution_in_danke_assets_mode(self):
+        baseline = dict(self.config)
+        baseline.pop('short_image_mapping_path')
+        old = ImageResolver(baseline)
+        new = ImageResolver(self.config)
+        for full in self.local:
+            with self.subTest(full=full):
+                self.assertEqual(new.resolve_image_src('img://' + full), old.resolve_image_src('img://' + full))
 
-    def test_all_recommended_shorts_match_full_names_in_both_modes(self):
-        for path in ['image_mapping.json', 'image_mapping_cos.json']:
-            resolver = ImageResolver(dict(self.config, image_mapping_path=str(self.pack / path)))
-            for short, full in self.shorts.items():
-                with self.subTest(mode=path, short=short):
-                    resolved = resolver.resolve_image_src('img://' + short)
-                    self.assertTrue(resolved)
-                    self.assertEqual(resolved, resolver.resolve_image_src('img://' + full))
+    def test_all_recommended_shorts_match_full_names(self):
+        resolver = ImageResolver(self.config)
+        for short, full in self.shorts.items():
+            with self.subTest(short=short):
+                resolved = resolver.resolve_image_src('img://' + short)
+                self.assertTrue(resolved)
+                self.assertEqual(resolved, resolver.resolve_image_src('img://' + full))
 
-    def test_cos_gaps_and_whitespace_do_not_fuzzy_match_other_items(self):
-        resolver = ImageResolver(dict(self.config, image_mapping_path=str(self.pack / 'image_mapping_cos.json')))
+    def test_whitespace_and_no_fuzzy_collision(self):
+        resolver = ImageResolver(self.config)
         for short, full in [('平衡车', '电动平衡车'), ('滑板', '科技滑板'),
                             ('原子机器人', '原子机器人 '), ('扭曲腰带', '混沌腰带-扭曲腰带 ')]:
             with self.subTest(short=short):
                 resolved = resolver.resolve_image_src('img://' + short)
-                self.assertTrue(resolved.startswith('https://'))
+                self.assertTrue(resolved.endswith('.png'))
                 self.assertEqual(resolved, resolver.resolve_image_src('img://' + full))
         self.assertNotEqual(resolver.resolve_image_src('img://平衡车'), resolver.resolve_image_src('img://平衡车碎片'))
+        self.assertEqual(resolver.resolve_image_src('img://不存在的神秘道具'), '')
 
 
 if __name__ == '__main__':

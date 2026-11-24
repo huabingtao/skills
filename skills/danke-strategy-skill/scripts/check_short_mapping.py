@@ -12,12 +12,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from engine.short_mapping import inspect_short_mapping, read_short_mapping
+from scripts.compile import resolve_danke_assets_dir
 
 
 def check_pack(pack):
     local = json.loads((pack / "image_mapping.json").read_text(encoding="utf-8"))
     shorts = read_short_mapping(pack / "image_mapping_short.json")
-    report = inspect_short_mapping(shorts, local, pack, require_coverage=True)
+    project_json = pack / "project.json"
+    config = json.loads(project_json.read_text(encoding="utf-8")) if project_json.is_file() else {}
+    assets_root = resolve_danke_assets_dir(str(pack), config) or str(pack)
+    report = inspect_short_mapping(shorts, local, assets_root, require_coverage=True)
     hashes = defaultdict(list)
     for entry in report["entries"]:
         hashes[hashlib.sha256(Path(entry["absolute_path"]).read_bytes()).hexdigest()].append(

@@ -183,22 +183,16 @@ class TestWeChatCompiler(unittest.TestCase):
         self.assertNotIn("<ruby>", html_attr)
 
     def test_frontmatter_cover_and_shorthand_resolution(self):
-        """Verify metadata cover and {{name}} shorthand use the shared resolver.
-        COS 模式下期望返回 CDN URL；本地模式下返回本地路径。
-        """
+        """Verify metadata cover and {{name}} shorthand resolve against danke-assets."""
         md = "---\ntitle: 封面测试\nimage: img://等离子剑\n---\n共鸣伤害{{共鸣伤害}}"
         html, metadata = convert_to_wechat_html(md, self.project_config)
         img_val = metadata["image"]
-        # COS 模式：CDN URL；本地模式：本地路径 — 两种都是合法的解析结果
-        self.assertTrue(
-            img_val.startswith("https://") or img_val.endswith(".png"),
-            f"image 应为 URL 或 png 路径，实际: {img_val}"
-        )
-        self.assertIn("等离子剑", img_val)
+        abs_img = img_val if os.path.isabs(img_val) else os.path.join(self.project_config["assets_dir"], img_val)
+        self.assertTrue(img_val.endswith(".png") and os.path.exists(abs_img), f"image 应为存在的 png 路径，实际: {img_val}")
         soup = BeautifulSoup(html, 'html.parser')
         img = soup.find('img', attrs={'alt': '共鸣伤害'})
         self.assertIsNotNone(img)
-        self.assertIn("共鸣伤害", img.get('src', ''))
+        self.assertTrue(img.get('src', '').endswith('.png'))
         self.assertIn("width: 24px", img.get('style', ''))
 
     def test_external_link_footnotes_deduplicate(self):
@@ -210,14 +204,10 @@ class TestWeChatCompiler(unittest.TestCase):
         self.assertEqual(soup.get_text().count("https://example.com"), 1)
 
     def test_optimized_markdown_uses_shared_image_resolver(self):
-        """Verify optimized markdown resolves img:// paths through the same resolver.
-        COS 模式下期望 CDN URL；本地模式下期望本地路径。
-        """
+        """Verify optimized markdown resolves img:// paths through danke-assets."""
         md = "---\nimage: img://等离子剑\n---\n{{共鸣伤害}}"
         optimized = convert_to_optimized_markdown(md, self.project_config)
-        # 等离子剑 应出现在 image/cover 字段中
-        self.assertIn("等离子剑", optimized)
-        # 共鸣伤害图标应被解析为图片
+        self.assertIn(".png", optimized)
         self.assertIn("共鸣伤害", optimized)
         self.assertIn("width=24px", optimized)
 

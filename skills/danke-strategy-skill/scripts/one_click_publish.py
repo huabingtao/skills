@@ -54,10 +54,11 @@ def main():
         sys.exit(1)
 
     article_dir = os.path.dirname(md_path)
+    dist_dir = os.path.join(article_dir, "dist")
     base_name = os.path.splitext(os.path.basename(md_path))[0]
-    wechat_html = os.path.join(article_dir, f"{base_name}_stage3_wechat.html")
-    wechat_json = os.path.join(article_dir, f"{base_name}_stage3_wechat.json")
-    cards_dir = os.path.join(article_dir, "原生网页直切图_3x4")
+    wechat_html = os.path.join(dist_dir, f"{base_name}_stage3_wechat.html")
+    wechat_json = os.path.join(dist_dir, f"{base_name}_stage3_wechat.json")
+    cards_dir = os.path.join(dist_dir, "原生网页直切图_3x4")
 
     total_t0 = time.time()
 

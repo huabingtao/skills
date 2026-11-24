@@ -47,8 +47,7 @@ def resolve_badge_path(badge_input):
     
     # Search common asset search roots in workspace
     search_roots = [
-        "/home/guagua/workspace/.agents/skills/danke-strategy-skill/packs/danke/assets/img",
-        "/home/guagua/workspace/skills/skills/danke-strategy-skill/packs/danke/assets/img",
+        "/home/guagua/workspace/project/danke/danke-assets/public/game-assets",
         "/home/guagua/workspace/project/danke/danke-resource/extracted/wiki_assets",
         "/home/guagua/workspace/project/danke/danke-resource/extracted"
     ]

@@ -18,14 +18,42 @@ def load_keywords(mapping_path):
         return []
     with open(mapping_path, 'r', encoding='utf-8') as f:
         mapping = json.load(f)
-    
+
     # Filter out single-character or overly generic keys to avoid false positives
     ignored_keys = {'金', '鱼', '马', '狼', '砖', '盾', '鞋', '甲', '枪', '剑', '书', '珠', '星', '黄星'}
-    
+
     keywords = [k for k in mapping.keys() if len(k) >= 2 and k not in ignored_keys]
     # Sort by length descending so longer compound names match first (e.g. "金牛座星辉" before "金牛座")
     keywords.sort(key=len, reverse=True)
     return keywords
+
+
+def load_short_keyword_map(mapping_path, short_mapping_path=None):
+    keywords = load_keywords(mapping_path)
+    if not short_mapping_path or not os.path.exists(short_mapping_path):
+        return [(kw, kw) for kw in keywords]
+
+    with open(mapping_path, 'r', encoding='utf-8') as f:
+        mapping = json.load(f)
+    with open(short_mapping_path, 'r', encoding='utf-8') as f:
+        shorts = json.load(f)
+
+    full_to_short = {}
+    for short_name, full_name in shorts.items():
+        full_to_short.setdefault(full_name, short_name)
+
+    result = []
+    for kw in keywords:
+        asset_path = mapping.get(kw)
+        macro = full_to_short.get(kw)
+        if not macro:
+            for full_name, s_name in full_to_short.items():
+                if mapping.get(full_name) == asset_path:
+                    macro = s_name
+                    break
+        result.append((kw, macro or kw))
+    return result
+
 
 def auto_tag_text(content: str, keywords: list) -> str:
     # Separate frontmatter if present
@@ -37,31 +65,39 @@ def auto_tag_text(content: str, keywords: list) -> str:
             frontmatter = f"---{parts[1]}---"
             body = parts[2]
 
-    # Split body into protected tokens (code blocks, existing tags {{...}}, markdown images/links !?[...](...))
-    token_pattern = re.compile(r'(`[^`]+`|\{\{[^{}]+\}\}|!?\[[^\]]*\]\([^)]+\)|(?m:^#+[^\n]+))')
+    # Protect code blocks, existing {{...}} macros, markdown images/links, HTML tags, headings, and table separators
+    token_pattern = re.compile(
+        r'(```[\s\S]*?```|`[^`\n]+`|\{\{[^{}]+\}\}|!?\[[^\]]*\]\([^)]+\)|<[^>]+>|(?m:^#+[^\n]+)|(?m:^\|[\s:|-]+\|$))'
+    )
     segments = token_pattern.split(body)
 
     for idx, seg in enumerate(segments):
-        # Only process regular text outside protected tokens
         if not seg or token_pattern.match(seg):
             continue
 
-        for kw in keywords:
-            # Match keyword if not preceded/succeeded by curly braces or part of markdown link
-            pattern = re.compile(rf'(?<!\{{)(?<!\{{\{{)\b({re.escape(kw)})\b(?!}})(?!\}})', flags=re.IGNORECASE)
-            # For Chinese characters without word boundaries:
-            zh_pattern = re.compile(rf'(?<!\{{)(?<!\{{\{{)({re.escape(kw)})(?!}})(?!\}})')
-            seg = zh_pattern.sub(r'{{\1}}', seg)
+        for entry in keywords:
+            kw, macro = entry if isinstance(entry, tuple) else (entry, entry)
+            zh_pattern = re.compile(rf'(?<!\{{)(?<!\{{\{{)({re.escape(kw)})(?!\{{)(?!}})(?!\}})')
+            if macro != kw:
+                seg = zh_pattern.sub(rf'\1{{{{{macro}}}}}', seg)
+            else:
+                seg = zh_pattern.sub(r'{{\1}}', seg)
 
         segments[idx] = seg
 
     return frontmatter + "".join(segments)
 
-def process_file(file_path: str, mapping_path: str, in_place: bool = False, output_path: str = None):
+
+def process_file(file_path: str, mapping_path: str, in_place: bool = False, output_path: str = None, short_mapping_path: str = None):
     with open(file_path, 'r', encoding='utf-8') as f:
         content = f.read()
 
-    keywords = load_keywords(mapping_path)
+    if short_mapping_path is None:
+        cand_short = os.path.join(os.path.dirname(mapping_path), "image_mapping_short.json")
+        if os.path.exists(cand_short):
+            short_mapping_path = cand_short
+
+    keywords = load_short_keyword_map(mapping_path, short_mapping_path)
     tagged = auto_tag_text(content, keywords)
 
     out_file = file_path if in_place else (output_path or file_path)

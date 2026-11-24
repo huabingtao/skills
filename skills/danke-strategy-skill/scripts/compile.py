@@ -20,6 +20,35 @@ sys.path.insert(0, PROJECT_ROOT)
 from engine.compiler import convert_to_wechat_html, convert_to_optimized_markdown
 
 
+def resolve_danke_assets_dir(pack_abs, config):
+    """Resolve the danke-assets/public directory via env var, project.json, or workspace fallback."""
+    env_dir = os.environ.get("DANKE_ASSETS_PUBLIC_DIR")
+    if env_dir and os.path.isdir(env_dir):
+        return os.path.abspath(env_dir)
+
+    configured = config.get("danke_assets_dir") or config.get("assets_dir")
+    if configured:
+        cand = configured if os.path.isabs(configured) else os.path.abspath(os.path.join(pack_abs, configured))
+        if os.path.isdir(cand):
+            return cand
+
+    # Fallback: walk up from pack_abs or CWD to find project/danke/danke-assets/public
+    for anchor in [pack_abs, PROJECT_ROOT, os.getcwd()]:
+        cur = os.path.abspath(anchor)
+        for _ in range(8):
+            cand = os.path.join(cur, "project", "danke", "danke-assets", "public")
+            if os.path.isdir(cand):
+                return cand
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                break
+            cur = parent
+
+    if configured:
+        return configured if os.path.isabs(configured) else os.path.abspath(os.path.join(pack_abs, configured))
+    return None
+
+
 def load_project_config(pack_dir, theme_override=None):
     """
     Loads a content pack's project.json and resolves all paths to absolute.
@@ -38,26 +67,20 @@ def load_project_config(pack_dir, theme_override=None):
     project_config = {}
     project_config["diamond_table_unit_in_header"] = config.get("diamond_table_unit_in_header", False)
     if config.get("image_mapping"):
-        project_config["local_image_mapping_path"] = os.path.join(pack_abs, config["image_mapping"])
+        mapping_path = os.path.join(pack_abs, config["image_mapping"])
+        project_config["local_image_mapping_path"] = mapping_path
+        project_config["image_mapping_path"] = mapping_path
     if config.get("image_mapping_short"):
         project_config["short_image_mapping_path"] = os.path.join(pack_abs, config["image_mapping_short"])
 
-    # Image mapping：COS 模式下优先使用 image_mapping_cos.json
-    cos_mode = config.get("cos_mode", False)
-    if cos_mode and config.get("image_mapping_cos"):
-        cos_mapping_path = os.path.join(pack_abs, config["image_mapping_cos"])
-        if os.path.exists(cos_mapping_path):
-            project_config["image_mapping_path"] = cos_mapping_path
-            print("☁️  COS 模式：使用 image_mapping_cos.json")
-        else:
-            print("⚠ COS mapping 文件不存在，回退到本地 mapping")
-            cos_mode = False
-    if not cos_mode and config.get("image_mapping"):
-        project_config["image_mapping_path"] = os.path.join(pack_abs, config["image_mapping"])
-
-    # Assets directory
-    if config.get("assets_dir"):
-        project_config["assets_dir"] = os.path.join(pack_abs, config["assets_dir"])
+    # Assets directory (SSOT: danke-assets/public)
+    assets_dir = resolve_danke_assets_dir(pack_abs, config)
+    if assets_dir:
+        project_config["assets_dir"] = assets_dir
+        manifest_name = config.get("manifest_file", "manifest.json")
+        manifest_cand = os.path.join(assets_dir, manifest_name)
+        if os.path.isfile(manifest_cand):
+            project_config["manifest_path"] = manifest_cand
 
     # Highlight rules
     if config.get("highlight_rules"):
@@ -88,7 +111,8 @@ def load_project_config(pack_dir, theme_override=None):
 
     # Placeholder directory
     if project_config.get("assets_dir"):
-        project_config["placeholder_dir"] = os.path.join(project_config["assets_dir"], "img")
+        ui_common_dir = os.path.join(project_config["assets_dir"], "game-assets", "ui-common")
+        project_config["placeholder_dir"] = ui_common_dir if os.path.isdir(ui_common_dir) else project_config["assets_dir"]
 
     # Container font
     if config.get("container_font"):

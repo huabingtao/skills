@@ -8,6 +8,7 @@ import os
 import sys
 import re
 import json
+import time
 from pathlib import Path
 
 # Add project root to sys.path
@@ -15,41 +16,8 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PROJECT_ROOT)
 
 from engine.compiler import convert_to_wechat_html
-from engine.utils import load_image_mapping
 from engine.highlight import load_highlight_rules, apply_highlight_rules
-# wechat publishing moved to wechat-publisher-skill (see skills/wechat-publisher-skill/)
 from scripts.compile import load_project_config, build_default_config
-
-
-def is_attribute_mention(text_after):
-    text_after = text_after.strip()
-    if text_after.startswith('的'):
-        text_after = text_after[1:].strip()
-    
-    # Extract continuous alphanumeric/Chinese characters (stop at punctuation or space)
-    match = re.match(r'^[\u4e00-\u9fa5a-zA-Z0-9]+', text_after)
-    if not match:
-        return False
-    
-    word_block = match.group(0)
-    
-    suffixes = [
-        '数量', '伤害', '属性', '等级', '增益', '百分比', '加成', '词条', '效果', 
-        '时间', '频率', '速度', '范围', '冷却', 'cd', 'CD', '同步率', '共鸣', 
-        '同步', '血脉', '充能', '层数', '目标', '系数', '减伤', '控场', '爆发', '上限',
-        '攻击', '生命', '防御', '增伤', '减伤', '暴击', '暴击率', '命中率', '闪避率',
-        '回复', '治疗', '盾伤', '吸血', '穿透', '攻速', '移速'
-    ]
-    for s in suffixes:
-        idx = word_block.find(s)
-        if idx != -1 and idx <= 3:
-            return True
-    return False
-
-
-def is_in_header(chunk, start):
-    line_start = chunk.rfind('\n', 0, start) + 1
-    return chunk[line_start:start].lstrip().startswith('#')
 
 
 def ensure_output_directory(output_path):
@@ -61,7 +29,7 @@ def ensure_output_directory(output_path):
         os.makedirs(output_dir, exist_ok=True)
 
 
-def run_stage_1(input_path, output_path, highlight_rules_path, image_mapping_path):
+def run_stage_1(input_path, output_path, highlight_rules_path, image_mapping_path=None):
     print("\n🚀 [Stage 1/4] 正在进行文本整理与数值高亮...")
     if not os.path.exists(input_path):
         print(f"❌ Error: Source file not found: {input_path}")
@@ -254,7 +222,10 @@ def main():
     stage3_path = os.path.join(dist_dir, f"{base_name}_stage3_wechat.html")
 
     # ==================== STAGE 1 ====================
-    run_stage_1(input_path, stage1_path, highlight_rules_path, image_mapping_path)
+    t_total_start = time.time()
+    t0 = time.time()
+    run_stage_1(input_path, stage1_path, highlight_rules_path)
+    t_stage1 = time.time() - t0
     if not args.yes:
         while True:
             ans = input(
@@ -265,7 +236,7 @@ def main():
             if ans in ('', 'y', 'yes'):
                 break
             elif ans == 'r':
-                run_stage_1(input_path, stage1_path, highlight_rules_path, image_mapping_path)
+                run_stage_1(input_path, stage1_path, highlight_rules_path)
             elif ans == 'q':
                 print("👋 已退出流程")
                 sys.exit(0)
@@ -274,7 +245,9 @@ def main():
 
     # ==================== STAGE 2 ====================
     # Read from stage1_path to preserve manual edits
+    t0 = time.time()
     run_stage_2(stage1_path, stage2_path, image_mapping_path)
+    t_stage2 = time.time() - t0
     if not args.yes:
         while True:
             ans = input(
@@ -294,7 +267,9 @@ def main():
 
     # ==================== STAGE 3 ====================
     # Read from stage2_path to preserve manual edits
+    t0 = time.time()
     run_stage_3(stage2_path, stage3_path, project_config, source_dir=base_dir)
+    t_stage3 = time.time() - t0
     if not args.yes:
         while True:
             ans = input(
@@ -312,6 +287,8 @@ def main():
     else:
         print(f"\n➡️ [Stage 3] 微信 HTML 编译完成！文件已保存至:\n   {stage3_path}")
 
+    t_total = time.time() - t_total_start
+
     # ==================== STAGE 4 (已迁移) ====================
     # 微信发布能力已独立为 wechat-publisher-skill，请单独调用：
     skill_root = Path(__file__).resolve().parents[1]
@@ -319,6 +296,7 @@ def main():
     pub_cmd = f"python3 {sibling_pub} -c {stage3_path}" if sibling_pub.is_file() else f"python3 .agents/skills/wechat-publisher-skill/scripts/publish.py -c {stage3_path}"
 
     print(f"\n✅ [Stage 3] 完成！HTML 已保存至：\n   {stage3_path}")
+    print(f"⏱️  耗时统计: Stage1={t_stage1:.2f}s | Stage2={t_stage2:.2f}s | Stage3={t_stage3:.2f}s | 总计={t_total:.2f}s")
     print("\n💡 如需发布到微信公众号草稿箱，请使用 wechat-publisher-skill：")
     print(f"   {pub_cmd}")
 

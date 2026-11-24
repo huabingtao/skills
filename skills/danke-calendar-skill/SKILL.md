@@ -29,10 +29,11 @@ description: "专为《弹壳特攻队》每日活动待办与倒计时日历打
 1. **【100% 严格基于后台事实】**：
    - 文章正文的各规则描述与备注，**必须 100% 严格使用后台/API 查询返回的实际文案与备注（即 `statusText` 与 `digestNote`）**；
    - **严禁 AI 擅自扩写、推测或编造任何非后台配置的打卡建议/游戏攻略！**
-2. **【单行紧凑清单格式】**：
-   - 简短开篇后，使用自然的无序列表列出玩法名称、倒计时状态与备注。列表项保持单行，不使用数字序号、加粗小标题或 `>` 引用块，例如：
+2. **【单行紧凑清单 + 每条规则专属 Icon 格式】**：
+   - 简短开篇后，使用自然的无序列表列出规则图标、玩法名称、倒计时状态与备注。列表项保持单行，不使用数字序号、加粗小标题或 `>` 引用块；
+   - 每条规则均从 `digest.json` 的 `icon` 字段（通过 `https://assets.guaguayun.top`）下载至当天文章 `dist/icons/<basename>`，并在玩法名称前以 `{type=icon}`（24×24 行内垂直居中）嵌入，例如：
      ```markdown
-     - 神秘商人：离本轮【神秘商人】结束还剩 3 天（记得助力后及时购买）
+     - ![神秘商人](./dist/icons/worm.png){type=icon}神秘商人：离本轮【神秘商人】结束还剩 3 天（记得助力后及时购买）
      ```
 3. **【Frontmatter 元数据纯自动驱动（8篇优质往期推荐池随机精选）】**：
    - 往期推荐与二维码完全由 Frontmatter 中的 `recommendations:` 与 `qrcode_image:` 元数据声明；
@@ -123,16 +124,25 @@ python3 .agents/skills/danke-calendar-skill/scripts/generate_reminder.py --date 
 
 ### 生成、排版与发布顺序
 
-1. 调用 danke MCP 的 `get_reminder_rules`（`date=目标日期`、`onlyDigest=true`），将返回 JSON 保存到文章 `dist/digest.json`。
-2. 仅在 MCP 成功且返回日期与目标日期一致时，运行 `generate_reminder.py --date YYYY-MM-DD --digest-file <文章目录>/dist/digest.json --output-dir <文章目录>` 生成源码。接口失败时停止，不使用本地简化算法推算。
-3. 将共同系列封面复制到当天文章 `dist/cover_calendar_series.png`，并更新 Frontmatter 封面路径。
-4. 使用 danke-strategy-skill 美化并编译微信公众号 HTML：
+1. 调用线上后台接口（默认 `https://core.guaguayun.top/reminders/daily-digest?date=YYYY-MM-DD`，对应 `https://admin.guaguayun.top/reminders`）直接运行 `generate_reminder.py`（也可通过 `--api-base` 或 `--digest-file` 覆盖）：
+
+   ```bash
+   python3 .agents/skills/danke-calendar-skill/scripts/generate_reminder.py --date YYYY-MM-DD
+   ```
+
+   脚本会自动完成：
+   - 拉取并校验当日规则保存至 `<文章目录>/dist/digest.json`；
+   - 下载每条规则的 `icon` 至 `<文章目录>/dist/icons/`，并在每条规则前嵌入 `![名称](./dist/icons/<basename>){type=icon}`；
+   - 复制共同系列封面至 `<文章目录>/dist/cover_calendar_series.png` 并写入 Frontmatter；
+   - 调用 `auto_tag.py`（搭配 `image_mapping.json`）完成道具宏标注。
+
+2. 使用 danke-strategy-skill 美化并编译微信公众号 HTML：
 
    ```bash
    python3 .agents/skills/danke-strategy-skill/scripts/interactive_flow.py -y <文章目录>/<短日期>.md --pack .agents/skills/danke-strategy-skill/packs/danke
    ```
 
-5. 美化编译成功并确认三项名称着色、道具图标、共同封面后，使用 wechat-publisher-skill 上传草稿（默认按发布器缓存更新同篇已有草稿）：
+3. 美化编译成功并确认全部规则 icon、三项名称着色、道具图标、共同封面后，使用 wechat-publisher-skill 上传草稿（默认按发布器缓存更新同篇已有草稿）：
 
    ```bash
    python3 .agents/skills/wechat-publisher-skill/scripts/publish.py -c <文章目录>/dist/<短日期>_stage3_wechat.html

@@ -42,6 +42,8 @@ def scan_assets(assets_dir):
             if file.startswith('.'):
                 continue
             name, ext = os.path.splitext(file)
+            if ext.lower() not in ('.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg'):
+                continue
             abs_path = os.path.join(root, file)
             assets_cache[name.lower()] = abs_path
             assets_cache[file.lower()] = abs_path
@@ -131,3 +133,47 @@ def load_image_mapping(mapping_path):
         print(f"⚠ Warning: Failed to parse image mapping dictionary: {e}")
 
     return mapping
+
+
+def load_danke_manifest(manifest_path):
+    """
+    Loads danke-assets/public/manifest.json and builds an exact lookup dictionary
+    mapping {name_cn / alias: relative_png_path} (e.g. 'game-assets/.../*.png').
+    """
+    lookup = {}
+    if not manifest_path or not os.path.isfile(manifest_path):
+        return lookup
+
+    try:
+        with open(manifest_path, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+    except Exception as e:
+        print(f"⚠ Warning: Failed to parse danke-assets manifest: {e}")
+        return lookup
+
+    assets = data.get("assets", {}) if isinstance(data, dict) else {}
+    for asset_key, meta in assets.items():
+        if not isinstance(meta, dict):
+            continue
+        png_rel = (meta.get("png") or "").lstrip("/")
+        if not png_rel:
+            continue
+        name_cn = (meta.get("name_cn") or "").strip()
+        if name_cn:
+            lookup.setdefault(name_cn, png_rel)
+            lookup.setdefault(name_cn.lower(), png_rel)
+        if asset_key:
+            lookup.setdefault(asset_key, png_rel)
+        for alias in meta.get("aliases", []) or []:
+            if not isinstance(alias, str):
+                continue
+            alias_clean = alias.strip()
+            if not alias_clean or alias_clean.startswith("/"):
+                continue
+            lookup.setdefault(alias_clean, png_rel)
+            stem = os.path.splitext(alias_clean)[0]
+            if stem:
+                lookup.setdefault(stem, png_rel)
+                lookup.setdefault(stem.lower(), png_rel)
+
+    return lookup

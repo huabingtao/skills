@@ -50,13 +50,13 @@ def render(source, output=None, sources=(), strategy=None):
     pack = strategy / 'packs/danke'
     sys.path.insert(0, str(strategy))
     from engine.compiler import ImageResolver
+    from scripts.compile import load_project_config
     mapping = pack / 'image_mapping.json'
     short_mapping = pack / 'image_mapping_short.json'
     for p in [mapping, short_mapping]:
         tracked[str(p)] = digest(p)
-    resolver = ImageResolver({'assets_dir': str(pack / 'assets'), 'image_mapping_path': str(mapping),
-                             'local_image_mapping_path': str(mapping),
-                             'short_image_mapping_path': str(short_mapping)}, output_dir=str(output))
+    project_config = load_project_config(str(pack))
+    resolver = ImageResolver(project_config, output_dir=str(output))
     assets = output / 'assets'
     assets.mkdir(exist_ok=True)
     asset_records = []

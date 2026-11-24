@@ -11,6 +11,7 @@ import datetime
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import urllib.request
@@ -21,10 +22,18 @@ def find_workspace_root() -> Path:
     """自动向上查找工作区根目录"""
     current = Path(__file__).resolve()
     for parent in current.parents:
-        if (parent / "content" / "danke-creator").is_dir() or (parent / "project" / "danke-creator").is_dir():
+        if (
+            (parent / "project" / "danke" / "danke-creator").is_dir()
+            or (parent / "content" / "danke-creator").is_dir()
+            or (parent / "project" / "danke-creator").is_dir()
+        ):
             return parent
     cwd = Path.cwd()
-    if (cwd / "content" / "danke-creator").is_dir() or (cwd / "project" / "danke-creator").is_dir():
+    if (
+        (cwd / "project" / "danke" / "danke-creator").is_dir()
+        or (cwd / "content" / "danke-creator").is_dir()
+        or (cwd / "project" / "danke-creator").is_dir()
+    ):
         return cwd
     if env_root := os.environ.get("WORKSPACE_ROOT"):
         if Path(env_root).is_dir():
@@ -52,16 +61,50 @@ def clean_status_text(status_text: str, name: str) -> str:
     return cleaned
 
 
-def fetch_daily_digest(target_date: str, api_base: str = "http://localhost:6101") -> dict:
+def fetch_daily_digest(target_date: str, api_base: str = "https://core.guaguayun.top") -> dict:
     """只接受 danke-core 规则引擎的结果；服务失败时停止生成。"""
     url = f"{api_base.rstrip('/')}/reminders/daily-digest?date={target_date}"
-    req = urllib.request.Request(url, headers={"User-Agent": "danke-calendar-skill/1.0"})
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "Mozilla/5.0 (compatible; danke-calendar-skill/2.0)"},
+    )
     try:
-        with urllib.request.urlopen(req, timeout=10) as response:
+        with urllib.request.urlopen(req, timeout=15) as response:
             data = json.loads(response.read().decode("utf-8"))
         return validate_digest(data, target_date)
     except Exception as exc:
-        raise RuntimeError("规则服务不可用或返回无效数据；请启动 danke-core，或用 --digest-file 传入 MCP 查询结果。") from exc
+        raise RuntimeError(f"规则服务不可用或返回无效数据 ({url})；请检查服务状态或用 --digest-file 传入结果。") from exc
+
+
+def download_rule_icons(items: list[dict], icons_dir: Path, assets_base: str = "https://assets.guaguayun.top") -> dict[str, str]:
+    """下载每条规则的 icon 到 dist/icons/，返回 {item_id_or_name: filename} 映射"""
+    icons_dir.mkdir(parents=True, exist_ok=True)
+    icon_map: dict[str, str] = {}
+    base = assets_base.rstrip("/")
+    for item in items:
+        icon_path = item.get("icon")
+        if not icon_path or not isinstance(icon_path, str):
+            continue
+        fname = os.path.basename(icon_path.split("?")[0])
+        if not fname:
+            continue
+        dest = icons_dir / fname
+        if not dest.exists() or dest.stat().st_size == 0:
+            url = icon_path if icon_path.startswith(("http://", "https://")) else f"{base}/{icon_path.lstrip('/')}"
+            req = urllib.request.Request(
+                url,
+                headers={"User-Agent": "Mozilla/5.0 (compatible; danke-calendar-skill/2.0)"},
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    dest.write_bytes(resp.read())
+            except Exception:
+                # 回退 curl 以兼容特定 TLS/CDN 环境
+                subprocess.run(["curl", "-fsSL", url, "-o", str(dest)], check=True)
+        key = item.get("id") or item.get("name", "")
+        if key:
+            icon_map[key] = fname
+    return icon_map
 
 
 def validate_digest(data: dict, target_date: str) -> dict:
@@ -165,7 +208,11 @@ def get_time_greeting(dt: datetime.datetime = None) -> str:
         return "晚上好"
 
 
-def build_reminder_article(data: dict) -> str:
+def build_reminder_article(
+    data: dict,
+    icon_map: dict[str, str] | None = None,
+    cover_path: str = "./dist/cover_calendar_series.png",
+) -> str:
     """严格基于后台数据组装极简日历清单 Markdown 文章，往期推荐使用 Frontmatter recommendations 元数据"""
     import random
     date_str = data.get("date", datetime.date.today().strftime("%Y-%m-%d"))
@@ -196,7 +243,7 @@ def build_reminder_article(data: dict) -> str:
     lines.append("  - 游戏攻略")
     lines.append("  - 弹壳日历")
     lines.append("  - 每日待办")
-    lines.append('cover: "./dist/cover.png"')
+    lines.append(f'cover: "{cover_path}"')
     lines.append('cover_vertical: "./dist/cover_vertical.png"')
     lines.append('author: "弹壳呱呱"')
     lines.append(f"date: {date_str}")
@@ -231,12 +278,18 @@ def build_reminder_article(data: dict) -> str:
             if name in HIGHLIGHTED_REMINDER_NAMES
             else name
         )
-        
-        # 单行展示：自然无序列表 + 玩法名称 + 状态文案（备注）
+        icon_prefix = ""
+        if icon_map:
+            key = item.get("id") or name
+            icon_fname = icon_map.get(key)
+            if icon_fname:
+                icon_prefix = f"![{name}](./dist/icons/{icon_fname}){{type=icon}}"
+
+        # 单行展示：自然无序列表 + 规则图标 + 玩法名称 + 状态文案（备注）
         if note and note.strip():
-            lines.append(f"- {display_name}：{status_text}（{note.strip()}）")
+            lines.append(f"- {icon_prefix}{display_name}：{status_text}（{note.strip()}）")
         else:
-            lines.append(f"- {display_name}：{status_text}")
+            lines.append(f"- {icon_prefix}{display_name}：{status_text}")
 
     lines.append("")
     lines.append("---")
@@ -252,18 +305,46 @@ def build_reminder_article(data: dict) -> str:
 def auto_tag_file(file_path: Path):
     """自动调用 auto_tag.py 进行专有名词宏标签标注"""
     ws = find_workspace_root()
-    candidates = [
-        ws / "skills" / "danke-strategy-skill" / "scripts" / "auto_tag.py",
-        ws / "skill" / "danke-strategy-skill" / "scripts" / "auto_tag.py",
-        Path.home() / "skills" / "skills" / "danke-strategy-skill" / "scripts" / "auto_tag.py",
+    skill_roots = [
+        ws / ".agents" / "skills" / "danke-strategy-skill",
+        ws / "skills" / "skills" / "danke-strategy-skill",
+        ws / "skills" / "danke-strategy-skill",
+        ws / "skill" / "danke-strategy-skill",
+        Path.home() / "skills" / "skills" / "danke-strategy-skill",
     ]
-    auto_tag_script = next((c for c in candidates if c.exists()), None)
+    auto_tag_script = None
+    mapping_file = None
+    for root in skill_roots:
+        s = root / "scripts" / "auto_tag.py"
+        if s.exists():
+            auto_tag_script = s
+            m = root / "packs" / "danke" / "image_mapping.json"
+            if m.exists():
+                mapping_file = m
+            break
     if auto_tag_script:
         try:
-            subprocess.run([sys.executable, str(auto_tag_script), str(file_path)], check=True)
+            cmd = [sys.executable, str(auto_tag_script)]
+            if mapping_file:
+                cmd.extend(["-m", str(mapping_file)])
+            cmd.extend(["-i", str(file_path)])
+            subprocess.run(cmd, check=True)
             print("✔ 专有名词宏自动标注完成")
         except Exception as e:
             print(f"⚠️ 自动宏标注跳过: {e}")
+
+
+def copy_series_cover(creator_root: Path, dist_dir: Path) -> Path | None:
+    """将共同系列封面复制到当天文章 dist/cover_calendar_series.png"""
+    dist_dir.mkdir(parents=True, exist_ok=True)
+    series_cover = creator_root / "my-articles-md" / "提醒" / "日历系列封面" / "dist" / "cover_calendar_series.png"
+    if series_cover.exists():
+        dest = dist_dir / "cover_calendar_series.png"
+        shutil.copy2(series_cover, dest)
+        print(f"🖼️ 已复用共同系列封面: {dest}")
+        return dest
+    print(f"⚠️ 未找到共同系列封面: {series_cover}")
+    return None
 
 
 def generate_covers(out_dir: Path, target_date_obj: datetime.date = None):
@@ -328,11 +409,14 @@ def generate_covers(out_dir: Path, target_date_obj: datetime.date = None):
 def main():
     parser = argparse.ArgumentParser(description="自动生成《弹壳特攻队》每日玩法待办与倒计时日历文章")
     parser.add_argument("--date", help="指定生成日期 (YYYY-MM-DD)，默认为当天", default=datetime.date.today().strftime("%Y-%m-%d"))
-    parser.add_argument("--api-base", help="danke-core API 地址", default=os.environ.get("DANKE_API_BASE_URL", "http://localhost:6101"))
+    parser.add_argument("--api-base", help="danke-core API 地址", default=os.environ.get("DANKE_API_BASE_URL", "https://core.guaguayun.top"))
+    parser.add_argument("--assets-base", help="游戏图标资源 CDN 地址", default=os.environ.get("DANKE_ASSETS_BASE_URL", "https://assets.guaguayun.top"))
     parser.add_argument("--output-dir", help="自定义输出目录")
 
-    parser.add_argument("--digest-file", type=Path, help="MCP get_reminder_rules 返回的 JSON 文件")
-    parser.add_argument("--skip-covers", action="store_true", help="跳过动态封面生成，沿用固定系列封面")
+    parser.add_argument("--digest-file", type=Path, help="MCP get_reminder_rules 或 API 返回的 JSON 文件")
+    parser.add_argument("--no-icons", action="store_true", help="不下载也不嵌入每条规则的 icon")
+    parser.add_argument("--generate-covers", action="store_true", help="动态生成带日期封面（默认沿用共同系列封面）")
+    parser.add_argument("--skip-covers", action="store_true", help="兼容保留参数，默认即不生成动态封面")
 
     args = parser.parse_args()
     target_date_str = args.date
@@ -348,32 +432,45 @@ def main():
     total_rules = len(items)
     print(f"✅ 成功获取 {total_rules} 项生效规则（100% 严格使用后台配置文案）")
 
-    article_content = build_reminder_article(digest_data)
-
-    # 确定短格式输出目录：project/danke-creator/my-articles-md/提醒/YY.M.D/YY.M.D.md
+    # 确定短格式输出目录：project/danke/danke-creator/my-articles-md/提醒/YY.M.D/YY.M.D.md
     ws = find_workspace_root()
     short_date = to_short_date_str(target_date_obj)
+
+    if (ws / "project" / "danke" / "danke-creator").is_dir():
+        creator_root = ws / "project" / "danke" / "danke-creator"
+    elif (ws / "content" / "danke-creator").is_dir():
+        creator_root = ws / "content" / "danke-creator"
+    else:
+        creator_root = ws / "project" / "danke-creator"
 
     if args.output_dir:
         out_dir = Path(args.output_dir)
     else:
-        if (ws / "project" / "danke" / "danke-creator").is_dir():
-            creator_root = ws / "project" / "danke" / "danke-creator"
-        elif (ws / "content" / "danke-creator").is_dir():
-            creator_root = ws / "content" / "danke-creator"
-        else:
-            creator_root = ws / "project" / "danke-creator"
         out_dir = creator_root / "my-articles-md" / "提醒" / short_date
 
-    out_dir.mkdir(parents=True, exist_ok=True)
-    out_file = out_dir / f"{short_date}.md"
+    dist_dir = out_dir / "dist"
+    dist_dir.mkdir(parents=True, exist_ok=True)
+    digest_out = dist_dir / "digest.json"
+    if not args.digest_file or args.digest_file.resolve() != digest_out.resolve():
+        digest_out.write_text(json.dumps(digest_data, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    icon_map: dict[str, str] = {}
+    if not args.no_icons:
+        icon_map = download_rule_icons(items, dist_dir / "icons", assets_base=args.assets_base)
+        print(f"🎨 已就绪 {len(icon_map)} 个规则图标: {dist_dir / 'icons'}")
+
+    cover_path = "./dist/cover.png" if (args.generate_covers and not args.skip_covers) else "./dist/cover_calendar_series.png"
+    article_content = build_reminder_article(digest_data, icon_map=icon_map, cover_path=cover_path)
+
+    out_file = out_dir / f"{short_date}.md"
     out_file.write_text(article_content, encoding="utf-8")
     print(f"💾 文章已写入: {out_file}")
 
-    # 自动生成专属封面
-    if not args.skip_covers:
-        generate_covers(out_dir / "dist", target_date_obj)
+    # 封面处理：默认沿用共同系列封面；仅显式指定 --generate-covers 时动态生成
+    if args.generate_covers and not args.skip_covers:
+        generate_covers(dist_dir, target_date_obj)
+    else:
+        copy_series_cover(creator_root, dist_dir)
 
     # 自动宏标注
     auto_tag_file(out_file)

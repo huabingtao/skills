@@ -20,7 +20,7 @@
 ### 2. 智能免路径配图 (Path-Free Image Resolution)
 通过内容包内置的图片映射字典 `image_mapping.json`，提供便捷的免路径配图机制：
 - **宽泛名称匹配**：用户在 Markdown 中无需记忆和书写复杂的本地绝对路径，可以直接书写裸名（如 `![等离子剑](等离子剑)`）或带后缀名（如 `![双生导弹](双生导弹.png)`）或使用虚拟协议 `![双绝枪](img://双绝枪)`。
-- **字典自动检索**：转换脚本会自动提取名称，去字典中智能匹配为真实本地素材物理路径（如 `packs/danke/assets/img/收藏品/等离子剑.png`）。
+- **字典自动检索**：转换脚本会自动提取名称，优先通过 `image_mapping_short.json`、`image_mapping.json` 及 `danke-assets/public/manifest.json` 检索匹配为 `danke-assets` 唯一真源物理路径（如 `game-assets/collectibles/epic/s04/plasma-sword.png`）。
 - **外部链接智能放行**：对 `http://` 或 `https://` 的外网图片链接自动忽略检索，保持原样，实现本地与外网图床混排。
 
 ### 3. 多种通用公众号图片排版样式
@@ -69,31 +69,30 @@
 ├── SKILL.md                # 技能核心指令集与人设定义
 ├── GEMINI.md               # 项目上下文与开发规范
 ├── requirements.txt        # 运行依赖包定义
-├── engine/                 # 🔧 通用微信排版编译器与 API 引擎 (100% 通用)
-│   ├── compiler.py         # Markdown 转 HTML 核心逻辑
+├── engine/                 # 🔧 通用微信排版编译器 (100% 通用)
+│   ├── compiler.py         # Markdown 转 HTML 核心逻辑与 ImageResolver
 │   ├── highlight.py        # 动态数值高亮规则加载器
-│   ├── wechat_api.py       # 封装 of 微信公众号 API 客户端
-│   ├── publisher.py        # 微信公众号一键草稿发布器
-│   └── utils.py            # 资源扫描与占位图辅助工具
+│   ├── short_mapping.py    # 图片 short 宏校验器
+│   ├── table_units.py      # 钻石表格表头单位规整
+│   └── utils.py            # 资源扫描、manifest 加载与占位图辅助工具
 ├── themes/                 # 🎨 公用排版主题 CSS 目录
-│   └── default.css         # 默认精美排版主题 CSS
+│   └── minimal.css         # 默认极简排版主题 CSS
 ├── packs/                  # 📦 专属内容包目录 (按游戏或垂直领域拆分)
 │   └── danke/              # 弹壳特攻队攻略专属内容包
-│       ├── project.json    # 内容包配置 (指定图片字典、高亮规则与资源目录)
+│       ├── project.json    # 内容包配置 (指向 danke-assets/public 唯一真源)
 │       ├── formatting_rules.md # 文本排版与颜色规则说明
-│       ├── image_mapping.json  # 关键词 -> 物理图片路径映射表
+│       ├── image_mapping.json  # 关键词 -> danke-assets 相对路径映射表
+│       ├── image_mapping_short.json # 推荐 short 宏映射表
 │       ├── highlight_rules.json # 正则提取的数值高亮规则
 │       ├── examples.md     # 转换输出排版样式参考示例
-│       ├── templates/      # 攻略模板
-│       └── assets/         # 弹壳专属游戏素材库
+│       └── templates/      # 攻略模板
 ├── scripts/                # 🚀 命令行 CLI 入口
+│   ├── interactive_flow.py # 一键三阶段全自动编译流
 │   ├── compile.py          # 通用编译 CLI（支持 --pack 参数）
-│   ├── publish.py          # 通用发布 CLI
-│   └── config.json         # 公众号 API 配置文件（已在.gitignore中排除）
-└── test/
-    ├── test_optimization.md      # 外链、注音、防拉伸测试文稿
-    ├── test_optimization_wechat.html # 转换后的微信 HTML 验证结果
-    └── test_caching.py     # 缓存逻辑单元测试脚本
+│   ├── check_short_mapping.py # short 宏完整性检查与预览生成
+│   ├── sync_assets_mapping.py # danke-assets manifest 同步校验工具
+│   └── auto_tag.py         # 专有名词宏自动标注工具
+└── test/                   # 单元测试集 (python3 -m unittest discover -s test)
 ```
 
 ---
@@ -136,11 +135,8 @@ python3 -m unittest discover -s test -p 'test_*.py'
 ## 📝 维护指南
 
 ### 1. 游戏更新了新道具/装备时
-1. 将新的图片素材保存至 `packs/danke/assets/img/` 相应的分类目录下。
-2. 打开 `packs/danke/image_mapping.json`，在字典中追加一项，定义关键词和物理相对路径，例如：
-   ```json
-   "月殇护手": "packs/danke/assets/img/装备/ss手套-月殇护手.png"
-   ```
+1. 先在 `project/danke/danke-assets` 中通过 `python3 tools/consolidate_assets.py` 入库新贴图并更新 `public/manifest.json`（`danke-strategy-skill` 已可按 `manifest.json` 的 `name_cn` 和 `aliases` 自动识别）。
+2. 如需为新道具注册短宏，在 `packs/danke/image_mapping.json` 与 `packs/danke/image_mapping_short.json` 中登记并运行 `python3 scripts/check_short_mapping.py` 校验即可。
 
 ### 2. 更新或调整排版样式时
 编辑 `themes/` 下对应的 `.css` 样式表文件（如 `default.css`）。转换引擎在编译时会自动读取对应的 CSS 选择器规则并内联至各个 HTML 标签。
