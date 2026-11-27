@@ -5,4 +5,5 @@ __pycache__/
 .wechat_token_cache.json
 .wechat_draft_cache.json
 .wechat_image_cache.json
+.wechat_published_*.html
 scripts/config.json

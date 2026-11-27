@@ -30,16 +30,24 @@ class WeChatClient:
         if not force_refresh and self.access_token and time.time() < self.access_token_expires_at - 600:
             return self.access_token
 
-        if not force_refresh and os.path.exists(self.TOKEN_CACHE_PATH):
+        all_cache: Dict[str, Any] = {}
+        if os.path.exists(self.TOKEN_CACHE_PATH):
             try:
-                with open(self.TOKEN_CACHE_PATH, 'r') as f:
-                    cache = json.load(f)
-                if time.time() < cache.get('expires_at', 0) - 600:
-                    self.access_token = cache['access_token']
-                    self.access_token_expires_at = cache.get('expires_at', 0.0)
-                    return self.access_token
+                with open(self.TOKEN_CACHE_PATH, 'r', encoding='utf-8') as f:
+                    loaded = json.load(f)
+                if isinstance(loaded, dict):
+                    # New multi-account format: { "<appid>": { "access_token": ..., "expires_at": ... } }
+                    if "access_token" not in loaded:
+                        all_cache = loaded
             except (json.JSONDecodeError, KeyError, Exception):
-                pass
+                all_cache = {}
+
+        if not force_refresh:
+            entry = all_cache.get(self.appid)
+            if isinstance(entry, dict) and time.time() < entry.get('expires_at', 0) - 600:
+                self.access_token = entry['access_token']
+                self.access_token_expires_at = entry.get('expires_at', 0.0)
+                return self.access_token
 
         url = f"{self.BASE_URL}/token"
         params = {
@@ -61,13 +69,13 @@ class WeChatClient:
         self.access_token = token
         self.access_token_expires_at = expires_at
 
-        cache_data = {"access_token": token, "expires_at": expires_at}
+        all_cache[self.appid] = {"access_token": token, "expires_at": expires_at}
         try:
             os.makedirs(os.path.dirname(self.TOKEN_CACHE_PATH) or '.', exist_ok=True)
         except OSError:
             pass
-        with open(self.TOKEN_CACHE_PATH, 'w') as f:
-            json.dump(cache_data, f)
+        with open(self.TOKEN_CACHE_PATH, 'w', encoding='utf-8') as f:
+            json.dump(all_cache, f, ensure_ascii=False, indent=2)
 
         return token
 
@@ -190,3 +198,9 @@ class WeChatClient:
             result = self._post_with_retry("/draft/update", json_data=update_data)
             if result.get("errcode", 0) != 0:
                 raise Exception(f"Failed to update draft: {result.get('errmsg')} (Code: {result.get('errcode')})")
+
+    def get_draft(self, media_id: str) -> Dict[str, Any]:
+        result = self._post_with_retry("/draft/get", json_data={"media_id": media_id})
+        if result.get("errcode", 0) != 0:
+            raise Exception(f"Failed to get draft: {result.get('errmsg')} (Code: {result.get('errcode')})")
+        return result

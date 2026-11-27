@@ -13,20 +13,42 @@
 ## 使用
 
 ```bash
-python3 scripts/publish.py -c <_wechat.html 路径>
-python3 scripts/publish.py -c <_wechat.html 路径> --new    # 强制新建草稿
-python3 scripts/publish.py --test-config                    # 测试凭证
+python3 scripts/publish.py -c <_wechat.html 路径>                        # 发布到默认账号
+python3 scripts/publish.py -c <_wechat.html 路径> --account 弹壳百宝箱    # 发布到指定账号
+python3 scripts/publish.py -c <_wechat.html 路径> --all-accounts         # 发布到全部账号
+python3 scripts/publish.py -c <_wechat.html 路径> --new                  # 强制新建草稿
+python3 scripts/publish.py --list-accounts                               # 查看已配置账号
+python3 scripts/publish.py --test-config --all-accounts                  # 测试全部账号凭证
 ```
 
 ## 凭证配置
 
-优先级：CLI 参数 > 环境变量 > `scripts/config.json` > `~/.wechat_config.json`
+优先级：CLI 参数 (`--appid/--secret`) > 显式账号选择 (`--account/--accounts/--all-accounts`) > 环境变量 > `~/.wechat_config.json` > `scripts/config.json`
 
 ```json
-// scripts/config.json
+// ~/.wechat_config.json (v2 多账号结构，建议 chmod 600)
 {
-  "appid": "wx...",
-  "appsecret": "..."
+  "version": 2,
+  "default_account": "guagua",
+  "accounts": {
+    "guagua": {
+      "name": "弹壳呱呱",
+      "aliases": ["弹壳呱呱", "guagua", "订阅号"],
+      "type": "subscription",
+      "appid": "wx...",
+      "appsecret": "...",
+      "default_author": "弹壳呱呱"
+    },
+    "baibaoxiang": {
+      "name": "弹壳百宝箱",
+      "aliases": ["弹壳百宝箱", "百宝箱", "baibaoxiang", "服务号"],
+      "type": "service",
+      "appid": "wx...",
+      "appsecret": "...",
+      "default_author": "弹壳百宝箱",
+      "author_override": "弹壳百宝箱"
+    }
+  }
 }
 ```
 

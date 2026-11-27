@@ -1,19 +1,23 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-wechat-publisher-skill: Universal WeChat Official Account Draft Publisher
+wechat-publisher-skill: Universal Multi-Account WeChat Official Account Draft Publisher
 
 Accepts any compiled _wechat.html + sidecar metadata JSON,
-uploads images to WeChat CDN, and creates/updates a draft in the account's 草稿箱.
+uploads images to WeChat CDN, and creates/updates a draft in the target account(s)' 草稿箱.
 
 Usage:
-    python3 publish.py -c <path_to_wechat.html> [--cover <cover.png>] [--new]
+    python3 publish.py -c <path_to_wechat.html> [--account <name/alias/appid>] [--cover <cover.png>] [--new]
+    python3 publish.py -c <path_to_wechat.html> --accounts guagua,baibaoxiang
+    python3 publish.py -c <path_to_wechat.html> --all-accounts
+    python3 publish.py --list-accounts
+    python3 publish.py --test-config [--account <name> | --all-accounts]
 
 Credentials are read from (in order):
     1. --appid / --secret CLI args
-    2. WECHAT_APPID / WECHAT_APPSECRET environment variables
-    3. scripts/config.json  ({"appid": "...", "appsecret": "..."})
-    4. ~/.wechat_config.json
+    2. WECHAT_APPID / WECHAT_APPSECRET environment variables (when no --account/--accounts/--all-accounts given)
+    3. ~/.wechat_config.json (recommended; supports v2 multi-account & legacy v1 format)
+    4. scripts/config.json (legacy fallback)
 """
 
 import os
@@ -24,8 +28,9 @@ import re
 import hashlib
 import tempfile
 import urllib.parse
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Dict, List, Optional, Tuple
 
 import requests
 
@@ -35,10 +40,39 @@ from wechat_api import WeChatClient
 
 
 @dataclass
+class AccountConfig:
+    key: str
+    name: str
+    appid: str
+    appsecret: str
+    aliases: List[str] = field(default_factory=list)
+    account_type: str = "subscription"
+    default_author: Optional[str] = None
+    author_override: Optional[str] = None
+    is_default: bool = False
+
+
+@dataclass
 class PublishResult:
-    media_id: str = None
-    action: str = None
+    media_id: Optional[str] = None
+    action: Optional[str] = None
     skipped: bool = False
+    account_key: Optional[str] = None
+    account_name: Optional[str] = None
+    appid: Optional[str] = None
+    error: Optional[str] = None
+
+
+def mask_appid(appid: Optional[str]) -> str:
+    if not appid:
+        return ""
+    if len(appid) <= 10:
+        return appid[:3] + "..."
+    return f"{appid[:6]}...{appid[-4:]}"
+
+
+def _sanitize_key(key: str) -> str:
+    return re.sub(r"[^a-zA-Z0-9_\-]+", "_", key or "default").strip("_") or "default"
 
 
 # ─────────────────────────────── Cache helpers ────────────────────────────────
@@ -60,80 +94,163 @@ def get_file_md5(file_path):
 GLOBAL_CACHE_FILE = os.path.expanduser("~/.wechat_image_cache_global.json")
 
 
-def load_cache(cache_file):
+def _extract_image_bucket(raw_data, appid: Optional[str], default_appid: Optional[str]) -> Dict[str, Dict[str, str]]:
+    """Extract per-appid image cache bucket, migrating legacy flat format into default_appid."""
+    if not isinstance(raw_data, dict):
+        return {"content_images": {}, "thumb_materials": {}}
+
+    # v2 multi-account format
+    if "accounts" in raw_data and isinstance(raw_data["accounts"], dict):
+        if not appid:
+            return {"content_images": {}, "thumb_materials": {}}
+        bucket = raw_data["accounts"].get(appid, {})
+        return {
+            "content_images": dict(bucket.get("content_images", {})),
+            "thumb_materials": dict(bucket.get("thumb_materials", {})),
+        }
+
+    # Legacy flat format: only expose to legacy callers (appid is None) or default_appid
+    if appid is None or default_appid is None or appid == default_appid:
+        return {
+            "content_images": dict(raw_data.get("content_images", {})),
+            "thumb_materials": dict(raw_data.get("thumb_materials", {})),
+        }
+    return {"content_images": {}, "thumb_materials": {}}
+
+
+def _merge_and_write_image_cache(path: str, bucket: Dict[str, Dict[str, str]],
+                                 appid: Optional[str], default_appid: Optional[str]) -> None:
+    if not appid:
+        # Legacy flat write for backward-compatible callers/tests
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(bucket, f, ensure_ascii=False, indent=2)
+        return
+
+    container = {"version": 2, "accounts": {}}
+    if os.path.exists(path):
+        try:
+            with open(path, 'r', encoding='utf-8') as f:
+                existing = json.load(f)
+            if isinstance(existing, dict):
+                if "accounts" in existing and isinstance(existing["accounts"], dict):
+                    container["accounts"] = existing["accounts"]
+                elif "content_images" in existing or "thumb_materials" in existing:
+                    legacy_owner = default_appid or appid
+                    container["accounts"][legacy_owner] = {
+                        "content_images": dict(existing.get("content_images", {})),
+                        "thumb_materials": dict(existing.get("thumb_materials", {})),
+                    }
+        except Exception:
+            pass
+
+    target = container["accounts"].setdefault(appid, {"content_images": {}, "thumb_materials": {}})
+    target["content_images"].update(bucket.get("content_images", {}))
+    target["thumb_materials"].update(bucket.get("thumb_materials", {}))
+
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(container, f, ensure_ascii=False, indent=2)
+
+
+def load_cache(cache_file, appid: Optional[str] = None, default_appid: Optional[str] = None):
     merged = {"content_images": {}, "thumb_materials": {}}
-    # 1. 优先加载全局共享缓存
+    # 1. Load global shared cache (isolated by appid)
     if os.path.exists(GLOBAL_CACHE_FILE):
         try:
             with open(GLOBAL_CACHE_FILE, 'r', encoding='utf-8') as f:
                 g_data = json.load(f)
-                merged["content_images"].update(g_data.get("content_images", {}))
-                merged["thumb_materials"].update(g_data.get("thumb_materials", {}))
+                g_bucket = _extract_image_bucket(g_data, appid, default_appid)
+                merged["content_images"].update(g_bucket["content_images"])
+                merged["thumb_materials"].update(g_bucket["thumb_materials"])
         except Exception:
             pass
 
-    # 2. 叠加上本地目录缓存
+    # 2. Overlay local directory cache (isolated by appid)
     if os.path.exists(cache_file):
         try:
             with open(cache_file, 'r', encoding='utf-8') as f:
                 l_data = json.load(f)
-                merged["content_images"].update(l_data.get("content_images", {}))
-                merged["thumb_materials"].update(l_data.get("thumb_materials", {}))
+                l_bucket = _extract_image_bucket(l_data, appid, default_appid)
+                merged["content_images"].update(l_bucket["content_images"])
+                merged["thumb_materials"].update(l_bucket["thumb_materials"])
         except Exception:
             pass
 
     return merged
 
 
-def save_cache(cache, cache_file):
-    # 同步保存至本地目录
+def save_cache(cache, cache_file, appid: Optional[str] = None, default_appid: Optional[str] = None):
+    # Save to local directory
     try:
-        with open(cache_file, 'w', encoding='utf-8') as f:
-            json.dump(cache, f, ensure_ascii=False, indent=2)
+        _merge_and_write_image_cache(cache_file, cache, appid, default_appid)
     except Exception as e:
         print(f"  ⚠ Failed to save local cache: {e}")
 
-    # 同步写入全局共享缓存
+    # Save to global shared cache
     try:
-        global_data = {"content_images": {}, "thumb_materials": {}}
-        if os.path.exists(GLOBAL_CACHE_FILE):
-            try:
-                with open(GLOBAL_CACHE_FILE, 'r', encoding='utf-8') as f:
-                    global_data = json.load(f)
-            except Exception:
-                pass
-        global_data["content_images"].update(cache.get("content_images", {}))
-        global_data["thumb_materials"].update(cache.get("thumb_materials", {}))
-        with open(GLOBAL_CACHE_FILE, 'w', encoding='utf-8') as f:
-            json.dump(global_data, f, ensure_ascii=False, indent=2)
+        _merge_and_write_image_cache(GLOBAL_CACHE_FILE, cache, appid, default_appid)
     except Exception as e:
         print(f"  ⚠ Failed to save global cache: {e}")
 
 
-def load_draft_cache(draft_cache_file):
-    if os.path.exists(draft_cache_file):
-        try:
-            with open(draft_cache_file, 'r', encoding='utf-8') as f:
-                return json.load(f)
-        except Exception:
-            pass
+def load_draft_cache(draft_cache_file, appid: Optional[str] = None, default_appid: Optional[str] = None):
+    if not os.path.exists(draft_cache_file):
+        return {}
+    try:
+        with open(draft_cache_file, 'r', encoding='utf-8') as f:
+            raw = json.load(f)
+    except Exception:
+        return {}
+
+    if not isinstance(raw, dict):
+        return {}
+
+    # v2 multi-account format
+    if "accounts" in raw and isinstance(raw["accounts"], dict):
+        if not appid:
+            return {}
+        return dict(raw["accounts"].get(appid, {}))
+
+    # Legacy flat format: only expose to legacy callers or default_appid
+    if appid is None or default_appid is None or appid == default_appid:
+        return dict(raw)
     return {}
 
 
-def save_draft_cache(cache, draft_cache_file):
+def save_draft_cache(cache, draft_cache_file, appid: Optional[str] = None, default_appid: Optional[str] = None):
     try:
+        if not appid:
+            with open(draft_cache_file, 'w', encoding='utf-8') as f:
+                json.dump(cache, f, ensure_ascii=False, indent=2)
+            return
+
+        container = {"version": 2, "accounts": {}}
+        if os.path.exists(draft_cache_file):
+            try:
+                with open(draft_cache_file, 'r', encoding='utf-8') as f:
+                    existing = json.load(f)
+                if isinstance(existing, dict):
+                    if "accounts" in existing and isinstance(existing["accounts"], dict):
+                        container["accounts"] = existing["accounts"]
+                    elif existing:
+                        legacy_owner = default_appid or appid
+                        container["accounts"][legacy_owner] = existing
+            except Exception:
+                pass
+
+        container["accounts"][appid] = cache
         with open(draft_cache_file, 'w', encoding='utf-8') as f:
-            json.dump(cache, f, ensure_ascii=False, indent=2)
+            json.dump(container, f, ensure_ascii=False, indent=2)
     except Exception as e:
         print(f"  ⚠ Failed to save draft cache: {e}")
 
 
 # ─────────────────────────────── Image processing ────────────────────────────
 
-def process_content_images(client, html_content, base_dir, cache, cache_file):
+def process_content_images(client, html_content, base_dir, cache, cache_file,
+                           appid: Optional[str] = None, default_appid: Optional[str] = None):
     """
     Finds all <img> tags, uploads local/remote images to WeChat CDN,
-    and replaces src attributes. Uses MD5 caching to skip duplicate uploads.
+    and replaces src attributes. Uses MD5 caching (isolated by appid) to skip duplicate uploads.
     """
     img_pattern = r'<img([^>]*?)src=["\']([^"\']+)["\']([^>]*?)>'
 
@@ -208,7 +325,6 @@ def process_content_images(client, html_content, base_dir, cache, cache_file):
                         break
 
                 if not upload_path:
-                    # Fallback: search by suffix or filename in base_dir, parent dir, and pack assets
                     norm_src = clean_src.replace('\\', '/')
                     img_name = os.path.basename(clean_src)
                     search_roots = [
@@ -255,7 +371,7 @@ def process_content_images(client, html_content, base_dir, cache, cache_file):
 
             if md5_val:
                 cache["content_images"][md5_val] = wechat_url
-                save_cache(cache, cache_file)
+                save_cache(cache, cache_file, appid=appid, default_appid=default_appid)
 
             return f'<img{prefix}src="{wechat_url}"{suffix}>'
 
@@ -272,25 +388,198 @@ def process_content_images(client, html_content, base_dir, cache, cache_file):
 # ─────────────────────────────── Config & credentials ────────────────────────
 
 def load_config():
-    """Load credentials from standard config locations."""
+    """Load credentials from standard config locations (~/.wechat_config.json first)."""
     config_paths = [
+        os.path.expanduser('~/.wechat_config.json'),
         'config.json',
         'scripts/config.json',
         os.path.join(os.path.dirname(os.path.abspath(__file__)), 'config.json'),
-        os.path.expanduser('~/.wechat_config.json')
     ]
     for path in config_paths:
         if os.path.exists(path):
             try:
                 with open(path, 'r', encoding='utf-8') as f:
-                    return json.load(f)
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    return data
             except Exception as e:
                 print(f"⚠ Warning: Failed to parse config file '{path}': {e}")
     return {}
 
 
+def parse_accounts_from_config(config: dict) -> Tuple[List[AccountConfig], Optional[str]]:
+    """Parse v2 multi-account or legacy v1 single-account config into AccountConfig list."""
+    if not isinstance(config, dict):
+        return [], None
+
+    accounts: List[AccountConfig] = []
+    if "accounts" in config and isinstance(config["accounts"], dict):
+        default_key = config.get("default_account")
+        for key, item in config["accounts"].items():
+            if not isinstance(item, dict):
+                continue
+            appid = (item.get("appid") or "").strip()
+            appsecret = (item.get("appsecret") or "").strip()
+            if not appid or not appsecret:
+                continue
+            aliases = list(item.get("aliases") or [])
+            accounts.append(AccountConfig(
+                key=key,
+                name=item.get("name") or key,
+                appid=appid,
+                appsecret=appsecret,
+                aliases=aliases,
+                account_type=item.get("type") or "subscription",
+                default_author=item.get("default_author"),
+                author_override=item.get("author_override"),
+                is_default=(key == default_key),
+            ))
+        if accounts and not any(a.is_default for a in accounts):
+            accounts[0].is_default = True
+            default_key = accounts[0].key
+        return accounts, default_key
+
+    # Legacy v1 single-account config
+    appid = (config.get("appid") or "").strip()
+    appsecret = (config.get("appsecret") or "").strip()
+    if appid and appsecret:
+        accounts.append(AccountConfig(
+            key="default",
+            name=config.get("name") or "default",
+            appid=appid,
+            appsecret=appsecret,
+            aliases=["default"],
+            default_author=config.get("default_author"),
+            author_override=config.get("author_override"),
+            is_default=True,
+        ))
+        return accounts, "default"
+
+    return [], None
+
+
+def _match_account(query: str, accounts: List[AccountConfig]) -> Optional[AccountConfig]:
+    q = (query or "").strip().lower()
+    if not q:
+        return None
+    for acc in accounts:
+        candidates = [acc.key, acc.name, acc.appid, *acc.aliases]
+        if any(str(c).strip().lower() == q for c in candidates if c):
+            return acc
+    return None
+
+
+def _format_available_accounts(accounts: List[AccountConfig]) -> str:
+    if not accounts:
+        return "(none configured)"
+    parts = []
+    for a in accounts:
+        alias_str = f" / aliases: {', '.join(a.aliases)}" if a.aliases else ""
+        parts.append(f"{a.key} ({a.name}, {mask_appid(a.appid)}{alias_str})")
+    return "; ".join(parts)
+
+
+def resolve_target_accounts(
+    config: dict,
+    account: Optional[str] = None,
+    accounts_csv: Optional[str] = None,
+    all_accounts: bool = False,
+    cli_appid: Optional[str] = None,
+    cli_secret: Optional[str] = None,
+) -> Tuple[List[AccountConfig], Optional[str]]:
+    """
+    Resolve target AccountConfig list and default_appid.
+    Priority: CLI --appid/--secret > explicit --account/--accounts/--all-accounts > ENV > default_account.
+    """
+    configured, default_key = parse_accounts_from_config(config)
+    default_acc = next((a for a in configured if a.is_default), configured[0] if configured else None)
+    default_appid = default_acc.appid if default_acc else None
+
+    # 1. Explicit CLI --appid + --secret
+    if cli_appid or cli_secret:
+        env_appid = os.environ.get('WECHAT_APPID')
+        env_secret = os.environ.get('WECHAT_APPSECRET')
+        appid = cli_appid or env_appid or (default_acc.appid if default_acc else None)
+        secret = cli_secret or env_secret or (default_acc.appsecret if default_acc else None)
+        if not appid or not secret:
+            raise ValueError("Both --appid and --secret are required when overriding credentials via CLI.")
+        matched = _match_account(appid, configured)
+        if matched:
+            return [AccountConfig(
+                key=matched.key, name=matched.name, appid=appid, appsecret=secret,
+                aliases=matched.aliases, account_type=matched.account_type,
+                default_author=matched.default_author, author_override=matched.author_override,
+                is_default=matched.is_default,
+            )], default_appid or appid
+        return [AccountConfig(key="cli", name=mask_appid(appid), appid=appid, appsecret=secret)], default_appid or appid
+
+    # 2. Explicit account selection flags
+    if all_accounts:
+        if not configured:
+            raise ValueError("No accounts configured in ~/.wechat_config.json.")
+        return list(configured), default_appid
+
+    if accounts_csv:
+        queries = [q.strip() for q in accounts_csv.split(",") if q.strip()]
+        if not queries:
+            raise ValueError("--accounts cannot be empty.")
+        selected: List[AccountConfig] = []
+        seen_appids = set()
+        for q in queries:
+            matched = _match_account(q, configured)
+            if not matched:
+                raise ValueError(f"Unknown WeChat account '{q}'. Available: {_format_available_accounts(configured)}")
+            if matched.appid not in seen_appids:
+                selected.append(matched)
+                seen_appids.add(matched.appid)
+        return selected, default_appid
+
+    if account:
+        matched = _match_account(account, configured)
+        if not matched:
+            raise ValueError(f"Unknown WeChat account '{account}'. Available: {_format_available_accounts(configured)}")
+        return [matched], default_appid
+
+    # 3. Environment variables (when no explicit account flag was given)
+    env_appid = (os.environ.get('WECHAT_APPID') or "").strip()
+    env_secret = (os.environ.get('WECHAT_APPSECRET') or "").strip()
+    if env_appid and env_secret:
+        matched = _match_account(env_appid, configured)
+        if matched:
+            return [AccountConfig(
+                key=matched.key, name=matched.name, appid=env_appid, appsecret=env_secret,
+                aliases=matched.aliases, account_type=matched.account_type,
+                default_author=matched.default_author, author_override=matched.author_override,
+                is_default=matched.is_default,
+            )], default_appid or env_appid
+        return [AccountConfig(key="env", name=mask_appid(env_appid), appid=env_appid, appsecret=env_secret)], default_appid or env_appid
+
+    # 4. Default configured account
+    if default_acc:
+        return [default_acc], default_appid
+
+    return [], None
+
+
+def print_accounts_list(config: dict) -> None:
+    accounts, _ = parse_accounts_from_config(config)
+    if not accounts:
+        print("No WeChat accounts configured. Run with --test-config to set up.")
+        return
+    print("\nConfigured WeChat Accounts:")
+    print("-" * 78)
+    print(f"{'KEY':<14} {'NAME':<14} {'TYPE':<14} {'APPID':<18} {'DEFAULT'}")
+    print("-" * 78)
+    for a in accounts:
+        default_mark = "★ default" if a.is_default else ""
+        print(f"{a.key:<14} {a.name:<14} {a.account_type:<14} {mask_appid(a.appid):<18} {default_mark}")
+        if a.aliases:
+            print(f"               aliases: {', '.join(a.aliases)}")
+    print("-" * 78)
+
+
 def setup_interactive_config():
-    """Interactively prompt for credentials and optionally save them."""
+    """Interactively prompt for credentials and optionally save them to ~/.wechat_config.json."""
     print("\n" + "!"*60)
     print("🛠️  WECHAT OFFICIAL ACCOUNT SETUP")
     print("!"*60)
@@ -304,13 +593,27 @@ def setup_interactive_config():
     if not appid or not appsecret:
         return None, None
 
-    save = input("\nSave to scripts/config.json for future use? (y/n): ")
+    save = input("\nSave to ~/.wechat_config.json for future use? (y/n): ")
     if save.lower() == 'y':
         try:
-            config_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'config.json')
+            config_path = os.path.expanduser('~/.wechat_config.json')
+            data = {
+                "version": 2,
+                "default_account": "default",
+                "accounts": {
+                    "default": {
+                        "name": "default",
+                        "aliases": ["default"],
+                        "type": "subscription",
+                        "appid": appid,
+                        "appsecret": appsecret,
+                    }
+                }
+            }
             with open(config_path, 'w', encoding='utf-8') as f:
-                json.dump({"appid": appid, "appsecret": appsecret}, f, indent=2)
-            print(f"✅ Credentials saved to: {config_path}")
+                json.dump(data, f, ensure_ascii=False, indent=2)
+            os.chmod(config_path, 0o600)
+            print(f"✅ Credentials saved to: {config_path} (mode 600)")
         except Exception as e:
             print(f"⚠ Warning: Could not save config file: {e}")
 
@@ -379,20 +682,16 @@ def publish_draft(
     cache_dir=None,
     force_new=False,
     client_cls=None,
+    account_key=None,
+    account_name=None,
+    default_appid=None,
+    default_author=None,
+    author_override=None,
+    write_snapshot=True,
 ):
     """
-    Publishes or updates a WeChat draft from any compiled HTML file.
-
-    Args:
-        content_path: Path to _wechat.html file (sidecar .json auto-detected)
-        title:        Article title (auto-read from sidecar JSON if omitted)
-        cover_path:   Cover image path (auto-read from sidecar JSON if omitted)
-        author:       Author name (default: read from sidecar JSON)
-        appid:        WeChat AppID
-        appsecret:    WeChat AppSecret
-        cache_dir:    Directory for caching token/image MD5 (default: same as HTML)
-        force_new:    Force creating a brand-new draft (ignore existing media_id)
-        client_cls:   Injectable WeChatClient (for testing)
+    Publishes or updates a WeChat draft from any compiled HTML file for a single account.
+    Keeps the source _wechat.html intact (writes per-account CDN HTML snapshot instead).
     """
     if not content_path:
         raise ValueError("Path to the HTML content file is required.")
@@ -409,7 +708,7 @@ def publish_draft(
 
     metadata = load_content_metadata(content_path)
     title = title or metadata.get('title')
-    author = author or metadata.get('author') or "弹壳呱呱"
+    author = author or author_override or metadata.get('author') or default_author or "弹壳呱呱"
     cover_path = resolve_cover_path(cover_path or metadata.get('cover') or metadata.get('image'), content_path)
 
     if not title:
@@ -418,7 +717,7 @@ def publish_draft(
         raise FileNotFoundError(f"Cover image not found: {cover_path}")
 
     html_abs_path = os.path.abspath(content_path)
-    draft_cache = load_draft_cache(draft_cache_file)
+    draft_cache = load_draft_cache(draft_cache_file, appid=appid, default_appid=default_appid)
     cached_entry = draft_cache.get(html_abs_path)
 
     if not force_new and not cached_entry:
@@ -437,23 +736,24 @@ def publish_draft(
         else:
             existing_media_id = cached_entry
 
-
+    display_account = f"{account_name or account_key or 'default'} ({mask_appid(appid)})"
     print("\n" + "="*50)
     print("🚀 PRE-FLIGHT CHECK")
     print("="*50)
-    print(f"Title:  {title}")
-    print(f"Author: {author}")
-    print(f"Cover:  {cover_path}")
-    print(f"HTML:   {content_path}")
+    print(f"Account: {display_account}")
+    print(f"Title:   {title}")
+    print(f"Author:  {author}")
+    print(f"Cover:   {cover_path}")
+    print(f"HTML:    {content_path}")
     if existing_media_id:
-        print(f"Action: Update existing draft (MediaID: {existing_media_id})")
+        print(f"Action:  Update existing draft (MediaID: {existing_media_id})")
     else:
-        print("Action: Create new draft")
+        print("Action:  Create new draft")
     print("="*50)
 
     client_cls = client_cls or WeChatClient
     client = client_cls(appid, appsecret, cache_dir=cache_dir)
-    cache = load_cache(cache_file)
+    cache = load_cache(cache_file, appid=appid, default_appid=default_appid)
 
     cover_md5 = get_file_md5(cover_path)
     if cover_md5 and cover_md5 in cache["thumb_materials"]:
@@ -465,7 +765,7 @@ def publish_draft(
         print(f"✅ Cover uploaded. MediaID: {thumb_media_id}")
         if cover_md5:
             cache["thumb_materials"][cover_md5] = thumb_media_id
-            save_cache(cache, cache_file)
+            save_cache(cache, cache_file, appid=appid, default_appid=default_appid)
 
     with open(content_path, 'r', encoding='utf-8') as f:
         html_content = f.read()
@@ -474,14 +774,19 @@ def publish_draft(
     html_content = process_content_images(
         client, html_content,
         os.path.dirname(html_abs_path),
-        cache, cache_file
+        cache, cache_file,
+        appid=appid, default_appid=default_appid,
     )
-    try:
-        with open(content_path, 'w', encoding='utf-8') as f:
-            f.write(html_content)
-        print(f"  ✅ Saved updated HTML with WeChat CDN image URLs to: {content_path}")
-    except Exception as e:
-        print(f"  ⚠ Could not save updated CDN HTML back to disk: {e}")
+
+    if write_snapshot:
+        safe_key = _sanitize_key(account_key or mask_appid(appid))
+        snapshot_path = os.path.join(cache_dir, f".wechat_published_{safe_key}.html")
+        try:
+            with open(snapshot_path, 'w', encoding='utf-8') as f:
+                f.write(html_content)
+            print(f"  ✅ Saved CDN HTML snapshot (source untouched): {snapshot_path}")
+        except Exception as e:
+            print(f"  ⚠ Could not save CDN HTML snapshot: {e}")
 
     current_html_hash = hashlib.md5(html_content.encode('utf-8')).hexdigest()
     current_cover_hash = cover_md5
@@ -492,7 +797,10 @@ def publish_draft(
         print("\n⚡ Draft is already up-to-date on WeChat!")
         print(f"Skipping draft update for '{title}' (MediaID: {existing_media_id})")
         print("="*40)
-        return PublishResult(media_id=existing_media_id, action="skip", skipped=True)
+        return PublishResult(
+            media_id=existing_media_id, action="skip", skipped=True,
+            account_key=account_key, account_name=account_name, appid=appid,
+        )
 
     digest = metadata.get('summary') or metadata.get('digest') or ""
     need_open_comment = metadata.get('need_open_comment', 1)
@@ -504,7 +812,7 @@ def publish_draft(
             "html_hash": current_html_hash,
             "cover_hash": current_cover_hash
         }
-        save_draft_cache(draft_cache, draft_cache_file)
+        save_draft_cache(draft_cache, draft_cache_file, appid=appid, default_appid=default_appid)
 
     if existing_media_id:
         try:
@@ -518,11 +826,14 @@ def publish_draft(
             )
             save_current_draft(existing_media_id)
             print("\n" + "="*40)
-            print("🚀 DRAFT UPDATE SUCCESSFUL!")
+            print(f"🚀 DRAFT UPDATE SUCCESSFUL! [{account_name or account_key or 'default'}]")
             print(f"Draft MediaID: {existing_media_id}")
             print("="*40)
             print("您现在可以前往微信公众号后台‘草稿箱’查看。")
-            return PublishResult(media_id=existing_media_id, action="update")
+            return PublishResult(
+                media_id=existing_media_id, action="update",
+                account_key=account_key, account_name=account_name, appid=appid,
+            )
         except Exception as e:
             print(f"\n⚠ Warning: Failed to update existing draft MediaID {existing_media_id} ({e}).")
             print(f"→ Falling back to create a new draft instead: '{title}'...")
@@ -538,30 +849,40 @@ def publish_draft(
     save_current_draft(draft_media_id)
 
     print("\n" + "="*40)
-    print("🚀 DRAFT CREATION SUCCESSFUL!")
+    print(f"🚀 DRAFT CREATION SUCCESSFUL! [{account_name or account_key or 'default'}]")
     print(f"Draft MediaID: {draft_media_id}")
     print("="*40)
     print("您现在可以前往微信公众号后台‘草稿箱’查看。")
-    return PublishResult(media_id=draft_media_id, action="create")
+    return PublishResult(
+        media_id=draft_media_id, action="create",
+        account_key=account_key, account_name=account_name, appid=appid,
+    )
 
 
 # ─────────────────────────────── CLI entry point ─────────────────────────────
 
 def main():
     parser = argparse.ArgumentParser(
-        description="wechat-publisher-skill: Publish any _wechat.html to WeChat 草稿箱",
+        description="wechat-publisher-skill: Multi-account publisher for WeChat 草稿箱",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
   python3 publish.py -c article_wechat.html
-  python3 publish.py -c article_wechat.html --cover cover.png --new
-  python3 publish.py --test-config
+  python3 publish.py -c article_wechat.html --account 弹壳百宝箱
+  python3 publish.py -c article_wechat.html --accounts guagua,baibaoxiang
+  python3 publish.py -c article_wechat.html --all-accounts
+  python3 publish.py --list-accounts
+  python3 publish.py --test-config --all-accounts
         """
     )
     parser.add_argument("-c", "--content", help="Path to compiled _wechat.html")
     parser.add_argument("-t", "--title", help="Article title (auto-detected if missing)")
     parser.add_argument("--cover", help="Cover image path (auto-detected from sidecar .json)")
-    parser.add_argument("-a", "--author", help="Author name (auto-detected if missing)")
+    parser.add_argument("-a", "--author", help="Author name (overrides metadata & account default)")
+    parser.add_argument("--account", help="Target account key, name, alias, or AppID")
+    parser.add_argument("--accounts", help="Comma-separated list of target accounts (e.g. guagua,baibaoxiang)")
+    parser.add_argument("--all-accounts", action="store_true", help="Publish to or test all configured accounts")
+    parser.add_argument("--list-accounts", action="store_true", help="List configured WeChat accounts and exit")
     parser.add_argument("--appid", help="WeChat AppID (overrides config)")
     parser.add_argument("--secret", help="WeChat AppSecret (overrides config)")
     parser.add_argument("--new", action="store_true", help="Force creating a new draft")
@@ -569,56 +890,103 @@ Examples:
     parser.add_argument("--test-config", action="store_true", help="Test credentials and connection")
 
     args = parser.parse_args()
-
     config = load_config()
-    appid = args.appid or os.environ.get('WECHAT_APPID') or config.get('appid')
-    appsecret = args.secret or os.environ.get('WECHAT_APPSECRET') or config.get('appsecret')
+
+    if args.list_accounts:
+        print_accounts_list(config)
+        sys.exit(0)
+
+    try:
+        targets, default_appid = resolve_target_accounts(
+            config,
+            account=args.account,
+            accounts_csv=args.accounts,
+            all_accounts=args.all_accounts,
+            cli_appid=args.appid,
+            cli_secret=args.secret,
+        )
+    except ValueError as e:
+        print(f"❌ Error: {e}")
+        sys.exit(1)
 
     if args.test_config:
-        if not appid or not appsecret:
+        if not targets:
             print("🔍 No credentials found. Initiating setup...")
             appid, appsecret = setup_interactive_config()
             if not appid or not appsecret:
                 print("❌ Error: AppID and AppSecret are required.")
                 sys.exit(1)
+            targets = [AccountConfig(key="default", name="default", appid=appid, appsecret=appsecret, is_default=True)]
 
-        print("\n" + "="*50)
-        print("🔍 TESTING WECHAT CONFIGURATION")
-        print("="*50)
-        try:
-            client = WeChatClient(appid, appsecret, cache_dir=args.cache_dir or ".")
-            token = client.get_access_token(force_refresh=True)
-            print("✅ CONNECTION SUCCESSFUL!")
-            print(f"Access Token: {token[:10]}...{token[-10:]}")
-            sys.exit(0)
-        except Exception as e:
-            print(f"❌ CONNECTION FAILED: {e}")
-            sys.exit(1)
+        all_ok = True
+        for acc in targets:
+            print("\n" + "="*50)
+            print(f"🔍 TESTING WECHAT CONFIGURATION: {acc.name} ({acc.key}, {mask_appid(acc.appid)})")
+            print("="*50)
+            try:
+                client = WeChatClient(acc.appid, acc.appsecret, cache_dir=args.cache_dir or ".")
+                token = client.get_access_token(force_refresh=True)
+                print("✅ CONNECTION SUCCESSFUL!")
+                print(f"Access Token: {token[:10]}...{token[-10:]}")
+            except Exception as e:
+                print(f"❌ CONNECTION FAILED: {e}")
+                all_ok = False
+        sys.exit(0 if all_ok else 1)
 
     if not args.content:
         print("❌ Error: --content / -c is required.")
         parser.print_help()
         sys.exit(1)
 
-    if not appid or not appsecret:
+    if not targets:
         appid, appsecret = setup_interactive_config()
         if not appid or not appsecret:
             print("❌ Error: WeChat credentials are required.")
             sys.exit(1)
+        targets = [AccountConfig(key="default", name="default", appid=appid, appsecret=appsecret, is_default=True)]
+        default_appid = appid
 
-    try:
-        publish_draft(
-            content_path=args.content,
-            title=args.title,
-            cover_path=args.cover,
-            author=args.author,
-            appid=appid,
-            appsecret=appsecret,
-            cache_dir=args.cache_dir,
-            force_new=args.new,
-        )
-    except Exception as e:
-        print(f"❌ Error: {e}")
+    results: List[PublishResult] = []
+    for acc in targets:
+        try:
+            res = publish_draft(
+                content_path=args.content,
+                title=args.title,
+                cover_path=args.cover,
+                author=args.author,
+                appid=acc.appid,
+                appsecret=acc.appsecret,
+                cache_dir=args.cache_dir,
+                force_new=args.new,
+                account_key=acc.key,
+                account_name=acc.name,
+                default_appid=default_appid,
+                default_author=acc.default_author,
+                author_override=acc.author_override,
+            )
+            results.append(res)
+        except Exception as e:
+            print(f"❌ Error publishing to {acc.name} ({acc.key}): {e}")
+            results.append(PublishResult(
+                action="error",
+                account_key=acc.key,
+                account_name=acc.name,
+                appid=acc.appid,
+                error=str(e),
+            ))
+
+    if len(results) > 1:
+        print("\n" + "="*68)
+        print("📋 MULTI-ACCOUNT PUBLISH SUMMARY")
+        print("="*68)
+        print(f"{'ACCOUNT':<16} {'APPID':<16} {'STATUS':<10} {'MEDIA_ID / ERROR'}")
+        print("-"*68)
+        for r in results:
+            detail = r.error if r.action == "error" else (r.media_id or "-")
+            print(f"{(r.account_name or r.account_key or '-'):<16} {mask_appid(r.appid):<16} {(r.action or '-'):<10} {detail}")
+        print("="*68)
+
+    if any(r.action == "error" for r in results):
         sys.exit(1)
 
 

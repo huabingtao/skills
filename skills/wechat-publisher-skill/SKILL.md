@@ -24,21 +24,39 @@ description: 将任意微信公众号格式的 _wechat.html 文件一键发布�
 ```bash
 python3 .agents/skills/wechat-publisher-skill/scripts/publish.py \
   -c <_wechat.html 路径> \
+  [--account <账号名/别名/AppID>] \
+  [--accounts <账号1,账号2>] \
+  [--all-accounts] \
   [--cover <封面图>] \
   [--new]
 ```
 
+### 多账号路由约定
+
+- **默认账号**：未指定 `--account` 时，默认发布到 `~/.wechat_config.json` 中的 `default_account`（当前为「弹壳呱呱」订阅号）。
+- **按名称/别名指定**：用户明确提到「弹壳百宝箱」或「服务号」时传 `--account 弹壳百宝箱`（或 `baibaoxiang`）；要求多个号同时发布时传 `--accounts guagua,baibaoxiang` 或 `--all-accounts`。
+- **隔离机制**：AccessToken（`.wechat_token_cache.json`）、封面与正文图片缓存（`.wechat_image_cache.json` / `~/.wechat_image_cache_global.json`）、草稿记录（`.wechat_draft_cache.json`）均按 `appid` 彻底隔离，且发布过程不破坏原始 `_wechat.html`（发布快照另存为 `.wechat_published_<account_key>.html`）。
+
 ### 常用示例
 
 ```bash
-# 发布（自动读取同目录的 .json 元数据作为标题/封面/作者）
-python3 scripts/publish.py -c 活动攻略_wechat.html
+# 列出已配置账号（仅展示名称、别名与脱敏 AppID）
+python3 .agents/skills/wechat-publisher-skill/scripts/publish.py --list-accounts
+
+# 发布到默认公众号（弹壳呱呱）
+python3 .agents/skills/wechat-publisher-skill/scripts/publish.py -c 活动攻略_wechat.html
+
+# 发布到指定服务号（弹壳百宝箱）
+python3 .agents/skills/wechat-publisher-skill/scripts/publish.py -c 活动攻略_wechat.html --account 弹壳百宝箱
+
+# 同时发布到所有已配置账号
+python3 .agents/skills/wechat-publisher-skill/scripts/publish.py -c 活动攻略_wechat.html --all-accounts
 
 # 强制创建新草稿（不更新已有草稿）
-python3 scripts/publish.py -c 活动攻略_wechat.html --new
+python3 .agents/skills/wechat-publisher-skill/scripts/publish.py -c 活动攻略_wechat.html --new
 
-# 测试凭证是否有效
-python3 scripts/publish.py --test-config
+# 测试指定或全部账号凭证与白名单是否有效
+python3 .agents/skills/wechat-publisher-skill/scripts/publish.py --test-config --all-accounts
 ```
 
 ---
@@ -48,11 +66,12 @@ python3 scripts/publish.py --test-config
 凭证读取优先级（由高到低）：
 
 1. CLI 参数：`--appid` / `--secret`
-2. 环境变量：`WECHAT_APPID` / `WECHAT_APPSECRET`
-3. `scripts/config.json`：`{"appid": "...", "appsecret": "..."}`
-4. `~/.wechat_config.json`
+2. 显式账号选择：`--account` / `--accounts` / `--all-accounts`（读取 `~/.wechat_config.json`）
+3. 环境变量：`WECHAT_APPID` / `WECHAT_APPSECRET`（未传账号选择参数时生效）
+4. `~/.wechat_config.json`（推荐，v2 多账号结构，权限 `0600`，脱离 Git 仓库）
+5. `scripts/config.json`（旧版单账号兼容回退）
 
-首次使用时运行 `--test-config` 会引导你交互式配置并保存凭证。
+首次使用时运行 `--test-config` 会引导你交互式配置并保存凭证至 `~/.wechat_config.json`。
 
 ---
 

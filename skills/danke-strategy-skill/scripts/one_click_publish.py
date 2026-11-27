@@ -41,6 +41,9 @@ def main():
     parser = argparse.ArgumentParser(description="弹壳特攻队攻略全渠道一键发布流水线")
     parser.add_argument("markdown", help="Markdown 攻略文件路径")
     parser.add_argument("--new", action="store_true", help="强制在微信公众号创建新草稿 (而非覆盖已有)")
+    parser.add_argument("--account", help="指定微信公众号/服务号名称、别名或 AppID（例如 弹壳百宝箱）")
+    parser.add_argument("--accounts", help="逗号分隔的多个微信公众号/服务号（例如 guagua,baibaoxiang）")
+    parser.add_argument("--all-accounts", action="store_true", help="同时发布到全部已配置的微信公众号/服务号")
     parser.add_argument("--skip-wechat", action="store_true", help="跳过微信发布")
     parser.add_argument("--skip-douyin", action="store_true", help="跳过抖音发布")
     parser.add_argument("--headless", action="store_true", help="抖音使用无头浏览器 (默认弹出实体窗口)")
@@ -75,6 +78,12 @@ def main():
         wechat_cmd = [sys.executable, wechat_pub_script, "-c", wechat_html]
         if args.new:
             wechat_cmd.append("--new")
+        if args.account:
+            wechat_cmd.extend(["--account", args.account])
+        if args.accounts:
+            wechat_cmd.extend(["--accounts", args.accounts])
+        if args.all_accounts:
+            wechat_cmd.append("--all-accounts")
         if not run_step("微信草稿箱发布", wechat_cmd, cwd=str(SKILLS_DIR / "wechat-publisher-skill")):
             print("⚠ 微信发布出现异常，继续后续流程...")
 
