@@ -14,7 +14,7 @@ import time
 from urllib.parse import unquote, urlsplit
 
 TABLES = ['Item', 'ItemCategory', 'ItemCategoryLink', 'ResourceType', 'Source', 'MonthlyYield', 'Agent', 'WikiEntry', 'ProgressionMatrix']
-CODE = ['package.json', 'package-lock.json', 'tsconfig.json', 'tsconfig.build.json', 'nest-cli.json', 'prisma.config.ts', 'src', 'prisma']
+CODE = ['package.json', 'package-lock.json', 'tsconfig.json', 'tsconfig.build.json', 'nest-cli.json', 'prisma.content.config.ts', 'prisma.runtime.config.ts', 'src', 'prisma']
 
 def digest(p):
     h = hashlib.sha256()
@@ -23,7 +23,7 @@ def digest(p):
     return h.hexdigest()
 
 def inventory(core):
-    db = sqlite3.connect((core / 'data/danke.db').as_uri() + '?mode=ro', uri=True)
+    db = sqlite3.connect((core / 'data/content.db').as_uri() + '?mode=ro', uri=True)
     db.execute('BEGIN')  # Keep all table and image reads on one SQLite snapshot.
     counts, urls = {}, set()
     try:
