@@ -29,8 +29,9 @@ description: "专为《弹壳特攻队》每日活动待办与倒计时日历打
 1. **【100% 严格基于后台事实】**：
    - 文章正文的各规则描述与备注，**必须 100% 严格使用后台/API 查询返回的实际文案与备注（即 `statusText` 与 `digestNote`）**；
    - **严禁 AI 擅自扩写、推测或编造任何非后台配置的打卡建议/游戏攻略！**
-2. **【单行紧凑清单 + 每条规则专属 Icon 格式】**：
+2. **【单行紧凑清单 + 每条规则专属 Icon + 无前缀圆点格式】**：
    - 简短开篇后，使用自然的无序列表列出规则图标、玩法名称、倒计时状态与备注。列表项保持单行，不使用数字序号、加粗小标题或 `>` 引用块；
+   - **公众号排版去掉每个项目前面的点（`🔹` / 圆点）**：Frontmatter 固定写入 `list_bullet: false`，同时 `danke-strategy-skill` 编译器对以行内图标 `<img>` 开头的列表项自动省略 `🔹` 前缀，确保每条规则直接以专属图标（或玩法名称）起头；
    - 每条规则均从 `digest.json` 的 `icon` 字段（通过 `https://assets.guaguayun.top`）下载至当天文章 `dist/icons/<basename>`，并在玩法名称前以 `{type=icon}`（24×24 行内垂直居中）嵌入，例如：
      ```markdown
      - ![神秘商人](./dist/icons/worm.png){type=icon}神秘商人：离本轮【神秘商人】结束还剩 3 天（记得助力后及时购买）
@@ -65,6 +66,7 @@ cover_vertical: "./dist/cover_vertical.png"
 author: "弹壳呱呱"
 date: YYYY-MM-DD
 lastmod: YYYY-MM-DD
+list_bullet: false
 qrcode_image: "img://弹壳呱呱微信公众号二维码"
 recommendations:
   - title: "【推荐文章一标题】"

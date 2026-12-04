@@ -21,6 +21,44 @@ class TestWeChatCompiler(unittest.TestCase):
         cls.pack_dir = os.path.join(PROJECT_ROOT, "packs", "danke")
         cls.project_config = load_project_config(cls.pack_dir)
 
+    def test_toolbox_event_layout(self):
+        body = """# 活动
+
+## 本期大奖
+
+| {{解构机}}传奇收藏品解构机 |
+| --- |
+| 示例档位 |
+
+## 任务
+
+任务说明
+
+## 方案
+
+累计奖励：传奇收藏品解构机{{解构机}}。
+
+## 兑换
+
+兑换说明
+
+## 免责声明
+
+仅供参考。
+"""
+        html, _ = convert_to_wechat_html(
+            "---\nlayout: toolbox-event\nbanner: false\n---\n" + body,
+            self.project_config,
+        )
+        soup = BeautifulSoup(html, "html.parser")
+        self.assertEqual([h.text for h in soup.select("h2")],
+                         ["本期大奖", "任务", "方案", "兑换", "免责声明"])
+        self.assertIn("54px", soup.select_one(".toolbox-prizes th img")["style"])
+        self.assertIn("24px", soup.select_one("p img")["style"])
+        self.assertEqual(soup.find_all("section")[-1]["class"], ["toolbox-disclaimer"])
+        ordinary_html, _ = convert_to_wechat_html(body, self.project_config)
+        self.assertNotIn("toolbox-masthead", ordinary_html)
+
     def test_numerical_highlighting(self):
         """Verify status values like +5% and +3s are highlighted in red strong font tags when rules are applied directly."""
         from engine.highlight import apply_highlight_rules, load_highlight_rules

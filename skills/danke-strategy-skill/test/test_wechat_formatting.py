@@ -64,6 +64,37 @@ class TestWeChatFormatting(unittest.TestCase):
         self.assertTrue(any("主会：" in text or "主会:" in text for text in strong_texts),
                         f"Expected colon inside strong tag, got strong texts: {strong_texts}")
 
+    def test_list_item_with_leading_icon_omits_bullet(self):
+        """Test that list items starting with an inline icon image do not get a '🔹 ' bullet prefix."""
+        md = """
+- ![神秘商人](https://example.com/worm.png){type=icon}神秘商人：离本轮结束还剩 1 天
+- 普通列表项：应该保留蓝点
+"""
+        html, _ = convert_to_wechat_html(md, self.project_config)
+        soup = BeautifulSoup(html, 'html.parser')
+        paragraphs = [p for p in soup.find_all('p') if p.get_text(strip=True)]
+        self.assertEqual(len(paragraphs), 2)
+        self.assertNotIn("🔹", paragraphs[0].get_text())
+        self.assertIn("神秘商人", paragraphs[0].get_text())
+        self.assertIn("🔹", paragraphs[1].get_text())
+
+    def test_list_bullet_false_in_frontmatter_omits_bullet(self):
+        """Test that setting list_bullet: false in frontmatter omits '🔹 ' for all list items."""
+        md = """---
+title: "【弹壳日历】测试"
+list_bullet: false
+---
+
+- 神秘商人：离本轮结束还剩 1 天
+- 试炼之路：今天是结算日！
+"""
+        html, _ = convert_to_wechat_html(md, self.project_config)
+        soup = BeautifulSoup(html, 'html.parser')
+        text_content = "".join(p.get_text() for p in soup.find_all('p'))
+        self.assertNotIn("🔹", text_content)
+        self.assertIn("神秘商人", text_content)
+        self.assertIn("试炼之路", text_content)
+
 
 if __name__ == '__main__':
     unittest.main()

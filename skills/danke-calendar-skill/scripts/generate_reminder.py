@@ -248,6 +248,7 @@ def build_reminder_article(
     lines.append('author: "弹壳呱呱"')
     lines.append(f"date: {date_str}")
     lines.append(f"lastmod: {date_str}")
+    lines.append("list_bullet: false")
     lines.append('qrcode_image: "img://弹壳呱呱微信公众号二维码"')
     lines.append("recommendations:")
     for article in selected_articles:

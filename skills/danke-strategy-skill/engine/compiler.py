@@ -699,11 +699,28 @@ def is_emoji_char(char):
     return False
 
 
-def convert_lists_to_emoji_paragraphs(soup):
+def _starts_with_leading_icon(li):
+    """Return True if the first meaningful inline node inside <li> is an <img> icon."""
+    nodes = list(li.contents)
+    for child in nodes:
+        if not getattr(child, 'name', None) and isinstance(child, str) and not child.strip():
+            continue
+        if getattr(child, 'name', None) == 'p':
+            for inner in child.contents:
+                if not getattr(inner, 'name', None) and isinstance(inner, str) and not inner.strip():
+                    continue
+                return getattr(inner, 'name', None) == 'img'
+            continue
+        return getattr(child, 'name', None) == 'img'
+    return False
+
+
+def convert_lists_to_emoji_paragraphs(soup, show_bullet=True):
     """
     Converts <ul> / <ol> lists into clean Emoji Paragraphs (<p>) to completely bypass
     WeChat mobile client auto-injecting native list bullet points (•) or empty <li> items.
     Unwraps any internal <p> tags inside <li> to avoid nested <p> tags causing line breaks.
+    Omits the default '🔹 ' prefix when show_bullet is False or the item starts with an emoji/icon <img>.
     """
     for list_tag in list(soup.find_all(['ul', 'ol'])):
         paragraphs = []
@@ -719,7 +736,9 @@ def convert_lists_to_emoji_paragraphs(soup):
             if text and is_emoji_char(text[0]):
                 has_emoji = True
 
-            if not has_emoji:
+            has_leading_icon = _starts_with_leading_icon(li)
+
+            if show_bullet and not has_emoji and not has_leading_icon:
                 emoji_str = "🔹 "
                 p.append(soup.new_string(emoji_str))
 
@@ -1158,6 +1177,32 @@ def replace_qrcode_placeholder(soup, project_config, input_dir, metadata, output
             soup.append(qr_div)
 
 
+def apply_toolbox_layout(soup):
+    masthead = soup.new_tag('section', attrs={'class': 'toolbox-masthead'})
+    masthead.string = '弹壳百宝箱'
+    column = soup.new_tag('span')
+    column.string = '活动攻略'
+    masthead.append(column)
+    soup.insert(0, masthead)
+
+    for heading in soup.find_all('h2'):
+        section = soup.new_tag('section')
+        if heading.get_text(strip=True) in ('大奖', '本期大奖'):
+            section['class'] = 'toolbox-prizes'
+        elif heading.get_text(strip=True) == '免责声明':
+            section['class'] = 'toolbox-disclaimer'
+        heading.insert_before(section)
+        siblings = list(heading.next_siblings)
+        section.append(heading)
+        for sibling in siblings:
+            if sibling.name in ('h1', 'h2'):
+                break
+            section.append(sibling)
+
+    theme = os.path.join(os.path.dirname(__file__), '..', 'themes', 'toolbox-event.css')
+    apply_css_theme(soup, theme)
+
+
 def convert_to_wechat_html(md_content, project_config, input_dir=None, output_dir=None):
     """
     Converts Markdown content to HTML with inline CSS styles optimized for WeChat.
@@ -1217,14 +1262,19 @@ def convert_to_wechat_html(md_content, project_config, input_dir=None, output_di
             strong.unwrap()
 
     # Apply CSS Theme stylesheets
-    apply_css_theme(soup, theme_path)
+    toolbox_layout = metadata.get("layout") == "toolbox-event"
+    if not toolbox_layout:
+        apply_css_theme(soup, theme_path)
 
     process_soup_images(soup, resolver)
     if project_config.get("diamond_table_unit_in_header", False):
         normalize_diamond_table_units(soup)
     append_external_link_footnotes(soup)
     cleanup_list_text_nodes(soup)
-    convert_lists_to_emoji_paragraphs(soup)
+    show_list_bullet = metadata.get("list_bullet", True)
+    if isinstance(show_list_bullet, str):
+        show_list_bullet = show_list_bullet.strip().lower() not in ("false", "0", "no", "off", "none")
+    convert_lists_to_emoji_paragraphs(soup, show_bullet=bool(show_list_bullet))
 
     # Prevent line breaks around colons in regular paragraphs
     for p in soup.find_all('p'):
@@ -1319,6 +1369,9 @@ def convert_to_wechat_html(md_content, project_config, input_dir=None, output_di
 
     # Replace QR code placeholder in-place with the section if present
     replace_qrcode_placeholder(soup, project_config, input_dir, metadata, output_dir=output_dir)
+
+    if toolbox_layout:
+        apply_toolbox_layout(soup)
 
     final_html = str(soup)
 

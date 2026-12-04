@@ -96,3 +96,32 @@ python3 skills/skills/danke-event-analyzer-skill/scripts/sync_schedule_drafts.py
 1. 本次解包/扫描各环节耗时与版本变更清单；
 2. 写入或更新到数据库的草稿条目清单（标题、时间段、是否缺省简介或配图待补）；
 3. 待用户在 `danke-admin` 后台核对简介文案并手动切换 `isPublished = true` 的检查清单。
+
+---
+
+### 附录：弹壳全玩法模板中文对照与单票等效进度 (`scorePerTicket`)
+
+入库 `EventSchedule` 时可按玩法表名自动写入 `scorePerTicket`（若留空，前端 `@danke/shared` 也会根据 `gameplayLabel` / `title` 自动匹配下表）：
+
+| 游戏表名 (`*Base.csv`) | 中文玩法名称 | 单票等效进度 (`scorePerTicket`) | 说明 |
+| :--- | :--- | :---: | :--- |
+| `CastleAdventure` | 五卡组合探险（冰雪世界） | `1` | 1 票 = 1 进度 |
+| `Dive` | 海底探险（深海寻宝） | `3` | 历史均值约 1 票 ≈ 3.0 进度 |
+| `FloralTreasureHunt` | 花海/沙滩寻宝 | `1.4` | 8.8 万票实测均值 1.40 |
+| `Puzzle` | 时光拼图 | `1.28` | 8.5 万票实测均值 1.28 |
+| `CastleCards` | 古堡翻牌 | `1` | 1 票 = 1 进度 |
+| `MatchRemove` | 相邻格子消除（金秋格子铺） | `1` | 1 票 = 1 进度 |
+| `Plinko` | 物理弹球台（甜品弹球） | `1` | 1 票 = 1 进度 |
+| `PathTreasure` | 15步路径寻宝（魔法阶梯） | `65.27` | 1.98 万骰实测均值 65.27 |
+| `Bloxx` | 云端高塔（叠叠乐） | `5.5` | 历史均值约 1 票 ≈ 5.5 进度 |
+| `FashionShow` | 时装秀（角色换装） | `1` | 1 票 = 1 进度 |
+| `Monopoly` | 大富翁飞行棋（风筝幸运棋） | `1` | 1 骰 = 1 圈/进度 |
+| `Appraise` | 五列连线工坊（鲜花/鉴宝） | `1` | 1 票 = 1 进度 |
+| `TurntableBattle` | 转盘对战 | `1.45` | 历史均值约 1 票 ≈ 1.45 进度 |
+| `RandomDefeat` | 随机讨伐 | `1.48` | 历史均值约 1 票 ≈ 1.48 进度 |
+| `ColofulGem` | 炫彩宝石 | `1` | 1 票 = 1 进度 |
+| `RainbowDice` | 彩虹骰子 | `1` | 1 骰 = 1 进度 |
+| `SelectTurntable` | 自选转盘（末日之战） | `1` | 1 票 = 1 进度 |
+| `TreasureHunting` | 同心圈层转盘（纽扣派对） | `0.0741` | 约 13.5 张券 = 1 进度（前 10 进度 6.5 张/进度） |
+| `Fish` | 垂钓狂欢（钓鱼） | `null` | 按鱼重计分，不估算线性补钻 |
+| `Bingo` | 宾果连线（剧院盛典） | `null` | 按连线随机计分，不估算线性补钻 |

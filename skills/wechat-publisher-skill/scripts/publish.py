@@ -672,6 +672,74 @@ def resolve_cover_path(cover_path, content_path):
     return cover_path
 
 
+def _strip_balanced_sections(html_content, keywords):
+    """Remove top-level <section>...</section> blocks whose content matches any keyword."""
+    if not html_content:
+        return html_content
+    lower = html_content.lower()
+    result = []
+    pos = 0
+    while True:
+        start = lower.find("<section", pos)
+        if start == -1:
+            result.append(html_content[pos:])
+            break
+        result.append(html_content[pos:start])
+        depth = 0
+        scan = start
+        end = -1
+        while scan < len(lower):
+            next_open = lower.find("<section", scan)
+            next_close = lower.find("</section>", scan)
+            if next_close == -1:
+                break
+            if next_open != -1 and next_open < next_close:
+                depth += 1
+                scan = next_open + 8
+            else:
+                depth -= 1
+                scan = next_close + 10
+                if depth <= 0:
+                    end = scan
+                    break
+        if end == -1:
+            result.append(html_content[start:])
+            break
+        block = html_content[start:end]
+        if not any(kw in block for kw in keywords):
+            result.append(block)
+        pos = end
+    return "".join(result)
+
+
+def sanitize_html_for_account(html_content, account_key=None, account_name=None):
+    """Strip 弹壳呱呱-branded blocks when publishing to 弹壳百宝箱."""
+    is_baibaoxiang = (account_key == "baibaoxiang") or (account_name == "弹壳百宝箱")
+    if not is_baibaoxiang:
+        return html_content
+
+    # 1. Remove article-top banner paragraph (image carries 弹壳呱呱 branding)
+    html_content = re.sub(
+        r'<p\b[^>]*>\s*<img\b[^>]*(?:alt=["\']article-top["\']|article-top\.)[^>]*>\s*</p>\s*',
+        '',
+        html_content,
+        flags=re.IGNORECASE,
+    )
+    # 2. Remove paragraphs mentioning 呱呱 / 弹壳呱呱
+    html_content = re.sub(
+        r'<p\b[^>]*>(?:(?!</p>).)*?(?:弹壳呱呱|呱呱)(?:(?!</p>).)*?</p>\s*',
+        '',
+        html_content,
+        flags=re.DOTALL,
+    )
+    # 3. Remove 往期精彩推荐 and 弹壳呱呱 QR code <section> blocks
+    html_content = _strip_balanced_sections(
+        html_content,
+        ["往期精彩推荐", "往期推荐", "弹壳呱呱", "wechat-qrcode", "扫码获取更多精彩"],
+    )
+    return html_content
+
+
 def publish_draft(
     content_path,
     title=None,
@@ -769,6 +837,11 @@ def publish_draft(
 
     with open(content_path, 'r', encoding='utf-8') as f:
         html_content = f.read()
+
+    sanitized = sanitize_html_for_account(html_content, account_key=account_key, account_name=account_name)
+    if sanitized != html_content:
+        print(f"🧹 Stripped 弹壳呱呱 branding blocks for target account [{account_name or account_key}].")
+        html_content = sanitized
 
     print("→ Processing content images...")
     html_content = process_content_images(

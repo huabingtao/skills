@@ -35,6 +35,7 @@ python3 .agents/skills/wechat-publisher-skill/scripts/publish.py \
 
 - **默认账号**：未指定 `--account` 时，默认发布到 `~/.wechat_config.json` 中的 `default_account`（当前为「弹壳呱呱」订阅号）。
 - **按名称/别名指定**：用户明确提到「弹壳百宝箱」或「服务号」时传 `--account 弹壳百宝箱`（或 `baibaoxiang`）；要求多个号同时发布时传 `--accounts guagua,baibaoxiang` 或 `--all-accounts`。
+- **发「弹壳百宝箱」必须剔除「弹壳呱呱」内容**：当目标账号为「弹壳百宝箱」（`baibaoxiang`）时，发布阶段必须自动删除所有「弹壳呱呱」专属内容（包含顶部 `article-top` 品牌 Banner、含“呱呱”的关注引导语、`往期精彩推荐` 区块及 `弹壳呱呱` 公众号二维码区块），且不修改本地源 `_wechat.html`（由 `publish.py` 的 `sanitize_html_for_account` 在上传前自动清洗）。
 - **隔离机制**：AccessToken（`.wechat_token_cache.json`）、封面与正文图片缓存（`.wechat_image_cache.json` / `~/.wechat_image_cache_global.json`）、草稿记录（`.wechat_draft_cache.json`）均按 `appid` 彻底隔离，且发布过程不破坏原始 `_wechat.html`（发布快照另存为 `.wechat_published_<account_key>.html`）。
 
 ### 常用示例
