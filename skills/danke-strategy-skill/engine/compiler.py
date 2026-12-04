@@ -385,6 +385,12 @@ class ImageResolver:
             return src
 
         src_clean = src.replace('img://', '')
+        # Explicit local filesystem paths (./, ../, /) take precedence over game asset name lookups
+        if not src.startswith('img://') and src_clean.startswith(('./', '../', '/')):
+            if self.check_file_exists(src_clean):
+                self.resolved_count += 1
+                return self.to_relative_path(src_clean)
+
         short_target = self.short_image_mapping.get(src_clean)
         # Exact legacy names retain priority. Short names reference a local full
         # name, never another short alias or a guessed asset/URL.
