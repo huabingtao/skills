@@ -155,6 +155,9 @@ def direct_slice_html(input_file_path, output_dir=None, target_width=1080, targe
             r'关注(微信)?公众号',
             r'点击上方蓝字',
             r'扫描二维码(关注)?',
+            r'扫下方二维码',
+            r'二维码',
+            r'小程序',
             r'进会方式.*公众号'
         ]
         if any(re.search(pat, text_content) for pat in sensitive_patterns):
@@ -278,9 +281,9 @@ def direct_slice_html(input_file_path, output_dir=None, target_width=1080, targe
                     return;
                 }
 
-                // 2. 清理二维码
+                // 2. 清理二维码（仅移除外层卡片 section 或当前段落 p，避免误删整篇根 div）
                 if (alt.includes('二维码') || src.includes('二维码') || alt.includes('QR') || src.includes('qrcode')) {
-                    let container = img.closest('section, div') || img;
+                    let container = img.closest('section') || img.closest('p') || img;
                     container.remove();
                     return;
                 }

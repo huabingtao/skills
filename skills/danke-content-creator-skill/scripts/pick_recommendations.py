@@ -45,6 +45,14 @@ DEFAULT_POOL = [
         "title": "【高频问答第二弹】《弹壳特攻队》",
         "url": "https://mp.weixin.qq.com/s/LFca8kzXxbcglBcQP19hoA",
     },
+    {
+        "title": "SS鞋子开启后，神炼顺序如何做？",
+        "url": "https://mp.weixin.qq.com/s/AAqiOnq_zLWS-ODtdYkvvg",
+    },
+    {
+        "title": "传奇收藏品套装顺序推荐",
+        "url": "https://mp.weixin.qq.com/s/5R_ur0aikcfgt4UqGoKQ6g",
+    },
 ]
 
 

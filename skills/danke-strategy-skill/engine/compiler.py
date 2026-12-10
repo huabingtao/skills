@@ -951,7 +951,7 @@ def build_recommendations_section(soup, project_config, input_dir, metadata):
             continue
 
         row_sec = soup.new_tag('section')
-        row_sec['style'] = "margin: 10px 0; font-size: 14px; text-align: left; display: block; line-height: 1.6;"
+        row_sec['style'] = "margin: 10px 0; font-size: 16px; text-align: left; display: block; line-height: 1.6;"
 
         hand_span = soup.new_tag('span')
         hand_span['style'] = "color: #ff4d4f; margin-right: 8px; font-size: 12px; line-height: 20px;"

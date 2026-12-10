@@ -459,18 +459,25 @@ def upload_image_post(
         # 5. Fill in body text with hashtags
         print("📝 填写正文与话题...")
         body_selectors = [
-            '[contenteditable="true"]',
+            '[class*="desc"] [contenteditable="true"]',
+            '[class*="editor"] [contenteditable="true"]',
+            '[data-slate-editor="true"]',
+            '.zone-container[contenteditable="true"]',
             'textarea[placeholder*="描述"]',
             'textarea[placeholder*="正文"]',
-            '[class*="desc"] [contenteditable]',
             'textarea',
+            '[contenteditable="true"]',
         ]
 
         body_filled = False
         filled_body_editor = None
         for selector in body_selectors:
             try:
-                body_editor = page.locator(selector).first
+                loc = page.locator(selector)
+                cnt = loc.count()
+                if cnt == 0:
+                    continue
+                body_editor = loc.last if selector == '[contenteditable="true"]' and cnt > 1 else loc.first
                 if body_editor.is_visible(timeout=2000):
                     body_editor.click()
                     time.sleep(0.3)
